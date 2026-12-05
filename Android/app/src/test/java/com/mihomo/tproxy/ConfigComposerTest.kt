@@ -65,6 +65,8 @@ rules:
         val out = ConfigComposer.compose(clashSub, settings)
         assertTrue(out.contains("tun:"))
         assertTrue(out.contains("external-controller: 127.0.0.1:9090"))
+        assertTrue(out.contains("listen: 127.0.0.1:1053"))
+        assertFalse(out.contains("listen: 0.0.0.0:1053"))
         assertTrue(out.contains("GEOIP,CN,DIRECT"))
         assertTrue(out.contains("MATCH,PROXY"))
         assertEquals(1, Regex("(?m)^rules:").findAll(out).count())

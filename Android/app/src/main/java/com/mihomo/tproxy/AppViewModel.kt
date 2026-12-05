@@ -16,6 +16,7 @@ import com.mihomo.tproxy.model.GroupInfo
 import com.mihomo.tproxy.model.NodeInfo
 import com.mihomo.tproxy.model.Profile
 import com.mihomo.tproxy.model.ProxySettings
+import com.mihomo.tproxy.model.TrafficSample
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -26,6 +27,14 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import org.json.JSONObject
+
+data class TrafficUiState(
+    val upSpeed: Long = 0,
+    val downSpeed: Long = 0,
+    val upTotal: Long = 0,
+    val downTotal: Long = 0,
+    val history: List<TrafficSample> = emptyList()
+)
 
 data class UiState(
     val ready: Boolean = false,
@@ -38,12 +47,7 @@ data class UiState(
     val activeId: String = "",
     val groups: List<GroupInfo> = emptyList(),
     val nodes: List<NodeInfo> = emptyList(),
-    val upSpeed: Long = 0,
-    val downSpeed: Long = 0,
-    val upTotal: Long = 0,
-    val downTotal: Long = 0,
     val startedAt: Long = 0,
-    val logs: List<String> = emptyList(),
     val toast: String? = null,
     val busy: Boolean = false,
     val version: String = "",
@@ -94,8 +98,28 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     )
     val state: StateFlow<UiState> = _state.asStateFlow()
 
+    private val _trafficState = MutableStateFlow(
+        TrafficUiState(upTotal = store.upTotal, downTotal = store.downTotal)
+    )
+    val trafficState: StateFlow<TrafficUiState> = _trafficState.asStateFlow()
+
+    private val _logsState = MutableStateFlow<List<String>>(emptyList())
+    val logsState: StateFlow<List<String>> = _logsState.asStateFlow()
+
+    private val logBufferLock = Any()
+    private val logRingBuffer = ArrayDeque<String>(400)
+    @Volatile
+    private var logDirty = false
+
+    @Volatile
+    private var isForeground = true
+
+    @Volatile
+    private var lastTrafficPersistMs = 0L
+
     private var trafficJob: Job? = null
     private var logJob: Job? = null
+    private var logFlushJob: Job? = null
     private var pollJob: Job? = null
     private val networkMonitor = NetworkMonitor(app, viewModelScope) { snap ->
         handleNetworkSwitch(snap.transportLabel)
@@ -107,8 +131,47 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     override fun onCleared() {
+        persistTrafficNow()
         networkMonitor.stop()
+        stopBackgroundLoops()
         super.onCleared()
+    }
+
+    /** Called from the UI lifecycle so backgrounded state does zero polling/streaming work. */
+    fun setForeground(active: Boolean) {
+        if (isForeground == active) return
+        isForeground = active
+        if (active) {
+            if (_state.value.ready && _state.value.rootOk) {
+                viewModelScope.launch(Dispatchers.IO) {
+                    refreshStatus(light = true)
+                    startPolling()
+                    if (_state.value.coreRunning) startStreams()
+                }
+            }
+        } else {
+            stopBackgroundLoops()
+            persistTrafficNow()
+        }
+    }
+
+    private fun stopBackgroundLoops() {
+        pollJob?.cancel(); pollJob = null
+        trafficJob?.cancel(); trafficJob = null
+        logJob?.cancel(); logJob = null
+        logFlushJob?.cancel(); logFlushJob = null
+    }
+
+    private fun persistTrafficNow() {
+        val t = _trafficState.value
+        store.saveTrafficTotals(t.upTotal, t.downTotal)
+        lastTrafficPersistMs = System.currentTimeMillis()
+    }
+
+    fun resetTrafficTotals() {
+        store.resetTrafficTotals()
+        _trafficState.update { it.copy(upTotal = 0L, downTotal = 0L, history = emptyList()) }
+        toast("累计流量已清零")
     }
 
     private suspend fun handleNetworkSwitch(transportLabel: String) {
@@ -139,12 +202,19 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         if (!root) return
         if (!ensureInstalled()) return
         refreshStatus()
-        startStreams()
-        pollJob?.cancel()
+        if (isForeground) {
+            startStreams()
+            startPolling()
+        }
+    }
+
+    private fun startPolling() {
+        if (pollJob?.isActive == true) return
         pollJob = viewModelScope.launch(Dispatchers.IO) {
             var tick = 0
-            while (isActive) {
+            while (isActive && isForeground) {
                 delay(3000)
+                if (!isForeground) break
                 refreshStatus(light = true)
                 tick++
                 if (tick % 2 == 0 && _state.value.coreRunning) refreshProxies()
@@ -341,8 +411,10 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     // ------------------------------------------------------------ status
 
     private fun refreshStatus(light: Boolean = false) {
-        val running = core.status()
-        val version = if (running) api.version() ?: "" else ""
+        // Prefer loopback HTTP controller check (<1ms, zero su call); fall back to ctl.sh only if API is down.
+        val apiVersion = api.version()
+        val running = apiVersion != null || core.status()
+        val version = apiVersion ?: (if (running) api.version() ?: "" else "")
         val savedMode = store.settings.mode
         val coreMode = if (running) (api.configs()?.optString("mode") ?: savedMode) else savedMode
         val (paused, effectiveMode) = resolvePauseState(running, coreMode, savedMode, store.paused)
@@ -351,12 +423,14 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         }
         if (running && !_state.value.coreRunning) {
             _state.update { it.copy(startedAt = System.currentTimeMillis()) }
-            startStreams()
+            if (isForeground) startStreams()
             refreshProxies()
         }
         if (!running) {
-            trafficJob?.cancel(); logJob?.cancel()
-            _state.update { it.copy(upSpeed = 0, downSpeed = 0) }
+            trafficJob?.cancel(); trafficJob = null
+            logJob?.cancel(); logJob = null
+            logFlushJob?.cancel(); logFlushJob = null
+            _trafficState.update { it.copy(upSpeed = 0, downSpeed = 0) }
         }
         _state.update {
             it.copy(
@@ -446,14 +520,14 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     fun stopCore() {
         viewModelScope.launch(Dispatchers.IO) {
             store.paused = false
+            persistTrafficNow()
             core.stop()
+            _trafficState.update { it.copy(upSpeed = 0, downSpeed = 0) }
             _state.update {
                 it.copy(
                     coreRunning = false,
                     paused = false,
                     mode = store.settings.mode,
-                    upSpeed = 0,
-                    downSpeed = 0,
                     nodes = emptyList(),
                     groups = emptyList()
                 )
@@ -956,45 +1030,74 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     // ------------------------------------------------------------ streams
 
     private fun startStreams() {
+        if (!isForeground) return
         if (trafficJob?.isActive != true) {
             trafficJob = viewModelScope.launch(Dispatchers.IO) {
-                while (isActive) {
-                    if (core.status()) {
+                while (isActive && isForeground) {
+                    if (api.version() != null) {
                         api.stream("/traffic") { line ->
+                            if (!isForeground) return@stream false
                             runCatching {
                                 val o = JSONObject(line)
                                 val up = o.optLong("up", 0)
                                 val down = o.optLong("down", 0)
-                                _state.update {
+                                val sample = TrafficSample(up = up, down = down)
+                                _trafficState.update {
+                                    val nextHistory = (it.history + sample).takeLast(40)
                                     it.copy(
-                                        upSpeed = up, downSpeed = down,
+                                        upSpeed = up,
+                                        downSpeed = down,
                                         upTotal = it.upTotal + up,
-                                        downTotal = it.downTotal + down
+                                        downTotal = it.downTotal + down,
+                                        history = nextHistory
                                     )
                                 }
+                                val now = System.currentTimeMillis()
+                                if (now - lastTrafficPersistMs >= 15_000L) {
+                                    persistTrafficNow()
+                                }
                             }
-                            true
+                            isForeground
                         }
                     }
                     delay(1500)
                 }
             }
         }
+        if (logFlushJob?.isActive != true) {
+            logFlushJob = viewModelScope.launch(Dispatchers.IO) {
+                while (isActive && isForeground) {
+                    delay(150)
+                    if (logDirty) {
+                        val snapshot = synchronized(logBufferLock) {
+                            logDirty = false
+                            logRingBuffer.toList()
+                        }
+                        _logsState.value = snapshot
+                    }
+                }
+            }
+        }
         if (logJob?.isActive != true) {
             logJob = viewModelScope.launch(Dispatchers.IO) {
-                while (isActive) {
-                    if (core.status()) {
+                val timeFmt = java.text.SimpleDateFormat("HH:mm:ss", java.util.Locale.getDefault())
+                while (isActive && isForeground) {
+                    if (api.version() != null) {
                         api.stream("/logs?level=" + store.settings.logLevel) { line ->
+                            if (!isForeground) return@stream false
                             runCatching {
                                 val o = JSONObject(line)
                                 val payload = o.optString("payload")
                                 if (payload.isNotBlank()) {
-                                    val t = java.text.SimpleDateFormat("HH:mm:ss", java.util.Locale.getDefault())
-                                        .format(java.util.Date())
-                                    _state.update { it.copy(logs = (it.logs + (t + "  " + payload)).takeLast(400)) }
+                                    val entry = timeFmt.format(java.util.Date()) + "  " + payload
+                                    synchronized(logBufferLock) {
+                                        if (logRingBuffer.size >= 400) logRingBuffer.removeFirst()
+                                        logRingBuffer.addLast(entry)
+                                        logDirty = true
+                                    }
                                 }
                             }
-                            true
+                            isForeground
                         }
                     }
                     delay(1500)
@@ -1004,7 +1107,11 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun clearLogs() {
-        _state.update { it.copy(logs = emptyList()) }
+        synchronized(logBufferLock) {
+            logRingBuffer.clear()
+            logDirty = false
+        }
+        _logsState.value = emptyList()
     }
 
     fun toast(msg: String) {

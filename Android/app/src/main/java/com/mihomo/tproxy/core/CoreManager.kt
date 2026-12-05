@@ -81,13 +81,16 @@ class CoreManager(private val ctx: Context) {
      */
     fun syncControlScript(): Boolean = runCatching {
         val ctl = ctx.assets.open("ctl.sh").readBytes()
-        val currentSize = sizeOf(CTL)
-        if (currentSize == ctl.size.toLong()) {
-            val existing = RootShell.exec("cat $CTL 2>/dev/null", 8).out.toByteArray()
-            if (existing.contentEquals(ctl)) return true
-        }
+        val expectedSha = sha256Hex(ctl)
+        val remoteSha = RootShell.exec("sha256sum '$CTL' 2>/dev/null | cut -d' ' -f1", 8).out.trim()
+        if (remoteSha.equals(expectedSha, ignoreCase = true)) return true
         pushBytes(CTL, ctl, 0b111101101)
     }.getOrDefault(false)
+
+    private fun sha256Hex(bytes: ByteArray): String {
+        val digest = java.security.MessageDigest.getInstance("SHA-256").digest(bytes)
+        return digest.joinToString("") { "%02x".format(it) }
+    }
 
     /** Replaces the core binary from a downloaded .gz asset. */
     fun installBinaryGz(gz: ByteArray, version: String): Boolean {

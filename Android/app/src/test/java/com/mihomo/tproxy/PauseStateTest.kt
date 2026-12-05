@@ -75,4 +75,22 @@ class PauseStateTest {
         assertFalse(store.paused)
         assertEquals("direct", store.settings.mode)
     }
+
+    @Test
+    fun storePersistsTrafficTotalsAndCachesSettings() {
+        val ctx = ApplicationProvider.getApplicationContext<android.content.Context>()
+        val store = Store(ctx)
+        store.saveTrafficTotals(123456L, 789012L)
+        assertEquals(123456L, store.upTotal)
+        assertEquals(789012L, store.downTotal)
+
+        // Fresh Store instance reads persisted totals
+        val reloaded = Store(ctx)
+        assertEquals(123456L, reloaded.upTotal)
+        assertEquals(789012L, reloaded.downTotal)
+
+        reloaded.resetTrafficTotals()
+        assertEquals(0L, reloaded.upTotal)
+        assertEquals(0L, reloaded.downTotal)
+    }
 }

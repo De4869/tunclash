@@ -147,7 +147,7 @@ object ConfigComposer {
         b.append("  mtu: ").append(s.mtu).append("\n")
         b.append("dns:\n")
         b.append("  enable: true\n")
-        b.append("  listen: 0.0.0.0:1053\n")
+        b.append("  listen: 127.0.0.1:1053\n")
         b.append("  ipv6: ").append(s.ipv6).append("\n")
         b.append("  enhanced-mode: fake-ip\n")
         b.append("  fake-ip-range: 198.18.0.1/16\n")
@@ -333,7 +333,35 @@ object ConfigComposer {
     private val JUNK = listOf("剩余流量", "距离下次重置", "套餐到期", "到期时间", "官网", "客服", "超时请重启", "订阅", "过期")
     fun isJunkNode(name: String): Boolean = JUNK.any { name.contains(it) }
 
-    fun nodeCount(raw: String): Int = nodesOf(raw).size
+    private val nodeCountCache = object : LinkedHashMap<String, Int>(32, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Int>?): Boolean = size > 64
+    }
+
+    fun nodeCount(raw: String): Int {
+        if (raw.isBlank()) return 0
+        val key = contentDigest(raw)
+        synchronized(nodeCountCache) {
+            nodeCountCache[key]?.let { return it }
+        }
+        val count = nodesOf(raw).size
+        synchronized(nodeCountCache) {
+            nodeCountCache[key] = count
+        }
+        return count
+    }
+
+    private fun contentDigest(raw: String): String {
+        val md = java.security.MessageDigest.getInstance("SHA-256")
+        val bytes = md.digest(raw.toByteArray(Charsets.UTF_8))
+        val hex = CharArray(bytes.size * 2)
+        val digits = "0123456789abcdef"
+        for (i in bytes.indices) {
+            val v = bytes[i].toInt() and 0xFF
+            hex[i * 2] = digits[v ushr 4]
+            hex[i * 2 + 1] = digits[v and 0x0F]
+        }
+        return String(hex)
+    }
 
     /** Deduplicate identical servers and resolve display name collisions. */
     private fun dedupe(all: List<Node>): List<Node> {

@@ -68,6 +68,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.compose.LifecycleStartEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.mihomo.tproxy.ui.AddProfileDialog
@@ -102,6 +103,10 @@ class MainActivity : ComponentActivity() {
 @Composable
 fun AppRoot(vm: AppViewModel, initialScreen: String = "") {
     val state by vm.state.collectAsStateWithLifecycle()
+    LifecycleStartEffect(vm) {
+        vm.setForeground(true)
+        onStopOrDispose { vm.setForeground(false) }
+    }
     var tab by remember { mutableIntStateOf(0) }
     var showLogs by remember { mutableStateOf(false) }
     var showApps by remember { mutableStateOf(false) }

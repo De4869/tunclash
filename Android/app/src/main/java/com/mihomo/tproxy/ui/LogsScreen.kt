@@ -48,6 +48,7 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.mihomo.tproxy.AppViewModel
 import com.mihomo.tproxy.UiState
 import kotlinx.coroutines.launch
@@ -56,13 +57,14 @@ private enum class LogLevel(val label: String) { ALL("全部"), WARN("警告"), 
 
 @Composable
 fun LogsScreen(state: UiState, vm: AppViewModel, onBack: () -> Unit) {
+    val allLogs by vm.logsState.collectAsStateWithLifecycle()
     val listState = rememberLazyListState()
     val clipboard = LocalClipboardManager.current
     var query by remember { mutableStateOf("") }
     var level by remember { mutableStateOf(LogLevel.ALL) }
 
-    val lines = remember(state.logs, query, level) {
-        state.logs.filter { line ->
+    val lines = remember(allLogs, query, level) {
+        allLogs.filter { line ->
             val byLevel = when (level) {
                 LogLevel.ALL -> true
                 LogLevel.WARN -> line.contains("warn", true)
@@ -93,7 +95,7 @@ fun LogsScreen(state: UiState, vm: AppViewModel, onBack: () -> Unit) {
             Spacer(Modifier.width(12.dp))
             Column(Modifier.weight(1f)) {
                 Text("内核日志", color = Palette.text, fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
-                Text(lines.size.toString() + " / " + state.logs.size + " 行 · 实时", color = Palette.textFaint, fontSize = 11.sp)
+                Text(lines.size.toString() + " / " + allLogs.size + " 行 · 实时", color = Palette.textFaint, fontSize = 11.sp)
             }
             Box(
                 Modifier.size(44.dp).clip(CircleShape).background(Color.White.copy(alpha = 0.05f))
@@ -157,7 +159,7 @@ fun LogsScreen(state: UiState, vm: AppViewModel, onBack: () -> Unit) {
         Box(Modifier.fillMaxSize()) {
             LazyColumn(Modifier.fillMaxSize().padding(horizontal = 14.dp), state = listState) {
                 items(lines) { line -> LogLine(line) }
-                if (lines.isEmpty()) item { EmptyLogs(state.logs.isEmpty()) }
+                if (lines.isEmpty()) item { EmptyLogs(allLogs.isEmpty()) }
                 item { Spacer(Modifier.height(30.dp)) }
             }
             if (!atBottom && lines.isNotEmpty()) {

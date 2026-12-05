@@ -47,6 +47,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.mihomo.tproxy.AppViewModel
 import com.mihomo.tproxy.UiState
 import com.mihomo.tproxy.core.ConfigComposer
@@ -166,33 +167,7 @@ fun HomeScreen(
 
         Spacer(Modifier.height(10.dp))
 
-        GlassCard(Modifier.fillMaxWidth()) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Column(Modifier.weight(1f)) {
-                    Text("↑ 上传", color = Palette.textFaint, fontSize = 11.sp)
-                    Text(
-                        fmtSpeed(state.upSpeed),
-                        color = Palette.accent,
-                        fontSize = 17.sp,
-                        fontWeight = FontWeight.Bold,
-                        fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace
-                    )
-                    Text("累计 " + fmtBytes(state.upTotal), color = Palette.textFaint, fontSize = 10.5.sp)
-                }
-                Box(Modifier.width(1.dp).height(34.dp).background(Color.White.copy(alpha = 0.08f)))
-                Column(Modifier.weight(1f).padding(start = 14.dp)) {
-                    Text("↓ 下载", color = Palette.textFaint, fontSize = 11.sp)
-                    Text(
-                        fmtSpeed(state.downSpeed),
-                        color = Palette.ok,
-                        fontSize = 17.sp,
-                        fontWeight = FontWeight.Bold,
-                        fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace
-                    )
-                    Text("累计 " + fmtBytes(state.downTotal), color = Palette.textFaint, fontSize = 10.5.sp)
-                }
-            }
-        }
+        TrafficSummaryCard(vm)
 
         Spacer(Modifier.height(10.dp))
 
@@ -293,6 +268,39 @@ fun HomeScreen(
         }
 
         Spacer(Modifier.height(90.dp))
+    }
+}
+
+/** Collects traffic independently so per-second throughput ticks only recompose this card. */
+@Composable
+private fun TrafficSummaryCard(vm: AppViewModel) {
+    val traffic by vm.trafficState.collectAsStateWithLifecycle()
+    GlassCard(Modifier.fillMaxWidth()) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text("↑ 上传", color = Palette.textFaint, fontSize = 11.sp)
+                Text(
+                    fmtSpeed(traffic.upSpeed),
+                    color = Palette.accent,
+                    fontSize = 17.sp,
+                    fontWeight = FontWeight.Bold,
+                    fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace
+                )
+                Text("累计 " + fmtBytes(traffic.upTotal), color = Palette.textFaint, fontSize = 10.5.sp)
+            }
+            Box(Modifier.width(1.dp).height(34.dp).background(Color.White.copy(alpha = 0.08f)))
+            Column(Modifier.weight(1f).padding(start = 14.dp)) {
+                Text("↓ 下载", color = Palette.textFaint, fontSize = 11.sp)
+                Text(
+                    fmtSpeed(traffic.downSpeed),
+                    color = Palette.ok,
+                    fontSize = 17.sp,
+                    fontWeight = FontWeight.Bold,
+                    fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace
+                )
+                Text("累计 " + fmtBytes(traffic.downTotal), color = Palette.textFaint, fontSize = 10.5.sp)
+            }
+        }
     }
 }
 
