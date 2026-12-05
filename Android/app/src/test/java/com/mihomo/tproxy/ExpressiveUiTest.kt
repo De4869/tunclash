@@ -1,14 +1,49 @@
 package com.mihomo.tproxy
 
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.view.View
+import androidx.activity.ComponentActivity
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.ChevronRight
+import androidx.compose.material.icons.rounded.ExpandMore
+import androidx.compose.material.icons.rounded.Public
+import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material.icons.rounded.Speed
+import androidx.compose.material3.Button
+import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.FilledTonalIconButton
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.assertIsDisplayed
-import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.unit.dp
+import com.mihomo.tproxy.model.CoreUiState
 import com.mihomo.tproxy.model.TrafficSample
 import com.mihomo.tproxy.model.TrafficUiState
+import com.mihomo.tproxy.ui.DelayBadge
 import com.mihomo.tproxy.ui.ExpressiveModeBar
 import com.mihomo.tproxy.ui.ExpressivePowerButton
+import com.mihomo.tproxy.ui.RegionAvatar
+import com.mihomo.tproxy.ui.StatusPill
 import com.mihomo.tproxy.ui.TrafficSparklineCard
 import com.mihomo.tproxy.ui.TunClashTheme
 import com.mihomo.tproxy.ui.regionCodeOf
@@ -19,14 +54,16 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
+import java.io.File
+import java.io.FileOutputStream
 
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [34])
+@Config(sdk = [34], qualifiers = "w412dp-h915dp-xhdpi")
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 class ExpressiveUiTest {
 
     @get:Rule
-    val rule = createComposeRule()
+    val rule = createAndroidComposeRule<ComponentActivity>()
 
     @Test
     fun expressiveHeroModeBarAndSparklineRenderAndHandleClicks() {
@@ -96,5 +133,118 @@ class ExpressiveUiTest {
         assertEquals("SG", regionCodeOf("狮城高速"))
         assertEquals("US", regionCodeOf("洛杉矶 GIA"))
         assertEquals("AUTO", regionCodeOf("♻️ 自动选择"))
+    }
+
+    @Test
+    fun renderHomePreviewSnapshotsWhenEnabled() {
+        val outDir = System.getenv("TUNCLASH_DUMP_PREVIEWS")?.takeIf { it.isNotBlank() } ?: return
+        File(outDir).mkdirs()
+        renderHomePreview(dark = true, outFile = File(outDir, "home_expressive_dark.png"))
+    }
+
+    @Test
+    fun renderLightHomePreviewSnapshotWhenEnabled() {
+        val outDir = System.getenv("TUNCLASH_DUMP_PREVIEWS")?.takeIf { it.isNotBlank() } ?: return
+        File(outDir).mkdirs()
+        renderHomePreview(dark = false, outFile = File(outDir, "home_expressive_light.png"))
+    }
+
+    private fun renderHomePreview(dark: Boolean, outFile: File) {
+        rule.mainClock.autoAdvance = false
+        rule.setContent {
+            TunClashTheme(darkTheme = dark, dynamicColor = false) {
+                HomePreviewCanvas()
+            }
+        }
+        rule.mainClock.advanceTimeBy(1200)
+        rule.runOnUiThread {
+            val view: View = rule.activity.window.decorView.rootView
+            val bmp = Bitmap.createBitmap(view.width.coerceAtLeast(1), view.height.coerceAtLeast(1), Bitmap.Config.ARGB_8888)
+            val canvas = Canvas(bmp)
+            view.draw(canvas)
+            FileOutputStream(outFile).use { bmp.compress(Bitmap.CompressFormat.PNG, 100, it) }
+        }
+    }
+
+    @Composable
+    private fun HomePreviewCanvas() {
+        val cs = MaterialTheme.colorScheme
+        Surface(Modifier.fillMaxSize(), color = cs.surface) {
+            Column(Modifier.fillMaxSize()) {
+                Column(
+                    Modifier
+                        .weight(1f)
+                        .padding(horizontal = 20.dp)
+                ) {
+                    Spacer(Modifier.height(20.dp))
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        Text("TunClash", style = MaterialTheme.typography.headlineMedium, color = cs.onSurface, modifier = Modifier.weight(1f))
+                        StatusPill(CoreUiState(ready = true, rootOk = true, coreRunning = true, mode = "rule"))
+                        Spacer(Modifier.width(8.dp))
+                        FilledTonalIconButton(onClick = {}) { Icon(Icons.Rounded.Settings, null, modifier = Modifier.size(20.dp)) }
+                    }
+                    Spacer(Modifier.height(16.dp))
+                    Surface(Modifier.fillMaxWidth(), shape = RoundedCornerShape(32.dp), color = cs.surfaceContainerLow) {
+                        Column(
+                            Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 22.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally
+                        ) {
+                            ExpressivePowerButton(connected = true, paused = false, busy = false, diameter = 152.dp, onClick = {})
+                            Spacer(Modifier.height(16.dp))
+                            Text("智能分流接管中", style = MaterialTheme.typography.titleLarge, color = cs.onSurface)
+                            Spacer(Modifier.height(4.dp))
+                            Text("运行时长 01:24:08 · mihomo v1.19.32", style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
+                            Spacer(Modifier.height(18.dp))
+                            ExpressiveModeBar(selectedMode = "rule", paused = false, onSelect = {})
+                        }
+                    }
+                    Spacer(Modifier.height(12.dp))
+                    Surface(Modifier.fillMaxWidth(), shape = RoundedCornerShape(24.dp), color = cs.surfaceContainer) {
+                        Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 14.dp), verticalAlignment = Alignment.CenterVertically) {
+                            RegionAvatar(name = "HK 香港 IEPL 01", selected = true)
+                            Spacer(Modifier.width(12.dp))
+                            Column(Modifier.weight(1f)) {
+                                Text("当前节点", style = MaterialTheme.typography.labelSmall, color = cs.onSurfaceVariant)
+                                Text("HK 香港 IEPL 01", style = MaterialTheme.typography.titleMedium, color = cs.onSurface)
+                                Text("主用机场 · 42 个节点", style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
+                            }
+                            DelayBadge(46)
+                            Spacer(Modifier.width(4.dp))
+                            Icon(Icons.Rounded.ChevronRight, null, tint = cs.onSurfaceVariant, modifier = Modifier.size(20.dp))
+                        }
+                    }
+                    Spacer(Modifier.height(12.dp))
+                    val curve = listOf(120, 260, 410, 380, 620, 940, 810, 1240, 1680, 1420, 1950, 2340, 2100, 1760, 2480, 2920, 2650, 2180, 2540, 3120)
+                    TrafficSparklineCard(
+                        traffic = TrafficUiState(
+                            upSpeed = 186 * 1024L,
+                            downSpeed = 3120 * 1024L,
+                            upTotal = 842L * 1024 * 1024,
+                            downTotal = 6L * 1024 * 1024 * 1024,
+                            history = curve.mapIndexed { idx, d -> TrafficSample(up = (d / 6L + idx * 8) * 1024L, down = d * 1024L) }
+                        ),
+                        coreRunning = true,
+                        onResetTotals = {}
+                    )
+                    Spacer(Modifier.height(12.dp))
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Button(onClick = {}, modifier = Modifier.weight(1f).height(48.dp), shape = RoundedCornerShape(20.dp)) {
+                            Icon(Icons.Rounded.Speed, null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("一键测速")
+                        }
+                        FilledTonalButton(onClick = {}, modifier = Modifier.weight(1f).height(48.dp), shape = RoundedCornerShape(20.dp)) {
+                            Icon(Icons.Rounded.Public, null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("平台检测")
+                        }
+                        FilledTonalIconButton(onClick = {}, modifier = Modifier.size(48.dp)) {
+                            Icon(Icons.Rounded.ExpandMore, null)
+                        }
+                    }
+                }
+                ExpressiveNavBar(tab = 0, onSelect = {})
+            }
+        }
     }
 }
