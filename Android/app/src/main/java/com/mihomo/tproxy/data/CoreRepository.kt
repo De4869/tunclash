@@ -12,6 +12,7 @@ import com.mihomo.tproxy.core.NetworkRecovery
 import com.mihomo.tproxy.core.RootShell
 import com.mihomo.tproxy.model.ConnectionsUiState
 import com.mihomo.tproxy.model.CoreUiState
+import com.mihomo.tproxy.model.DiagnosticsUiState
 import com.mihomo.tproxy.model.GroupInfo
 import com.mihomo.tproxy.model.NodeInfo
 import com.mihomo.tproxy.model.OutboundIpState
@@ -19,6 +20,7 @@ import com.mihomo.tproxy.model.PlatformResult
 import com.mihomo.tproxy.model.PlatformTarget
 import com.mihomo.tproxy.model.ProxiesUiState
 import com.mihomo.tproxy.model.ProxySettings
+import com.mihomo.tproxy.model.SpeedTestState
 import com.mihomo.tproxy.model.TrafficSample
 import com.mihomo.tproxy.model.TrafficUiState
 import com.mihomo.tproxy.model.UpdateUiState
@@ -37,8 +39,13 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import org.json.JSONObject
 import java.net.HttpURLConnection
 import java.net.InetSocketAddress
@@ -96,11 +103,30 @@ class CoreRepository(
     private val _testingNodes = MutableStateFlow<Set<String>>(emptySet())
     val testingNodes: StateFlow<Set<String>> = _testingNodes.asStateFlow()
 
+    private val _speedTestState = MutableStateFlow(SpeedTestState())
+    val speedTestState: StateFlow<SpeedTestState> = _speedTestState.asStateFlow()
+
+    private val _diagnosticsState = MutableStateFlow(DiagnosticsUiState())
+    val diagnosticsState: StateFlow<DiagnosticsUiState> = _diagnosticsState.asStateFlow()
+
     private val _updateState = MutableStateFlow(UpdateUiState())
     val updateState: StateFlow<UpdateUiState> = _updateState.asStateFlow()
 
     private val _messages = MutableSharedFlow<String>(extraBufferCapacity = 16)
     val messages: SharedFlow<String> = _messages.asSharedFlow()
+
+    companion object {
+        /** Parallel latency probes; keeps the controller and the network from being flooded. */
+        private const val SPEED_TEST_CONCURRENCY = 10
+        /** Per-node probe deadline, well under the old all-in-one 8s group round. */
+        private const val SPEED_TEST_TIMEOUT_MS = 4000
+        /** Foreground status poll interval (was 3s). */
+        private const val POLL_STATUS_MS = 5000L
+        /** Every N status polls also refresh proxies + connections (was every 2). */
+        private const val POLL_HEAVY_EVERY = 3
+        /** Reuse a successful update check for an hour. */
+        private const val APP_UPDATE_TTL_MS = 60L * 60L * 1000L
+    }
 
     private val logBufferLock = Any()
     private val logRingBuffer = ArrayDeque<String>(400)
@@ -119,10 +145,15 @@ class CoreRepository(
     @Volatile
     private var lastIpProbeMs = 0L
 
+    /** timestamp -> latest version string ("" means up to date) of the last successful check. */
+    @Volatile
+    private var lastAppUpdateCheck: Pair<Long, String>? = null
+
     private var trafficJob: Job? = null
     private var logJob: Job? = null
     private var logFlushJob: Job? = null
     private var pollJob: Job? = null
+    private var speedTestJob: Job? = null
     private var networkBannerJob: Job? = null
 
     private val networkMonitor = NetworkMonitor(app, scope) { snap ->
@@ -206,14 +237,16 @@ class CoreRepository(
         pollJob = scope.launch {
             var tick = 0
             while (isActive && isForeground) {
-                delay(3000)
+                // Status only: cheap loopback probes. Full proxy/connection refresh runs on a
+                // slower cadence below so an idle foreground screen doesn't wake the radio.
+                delay(POLL_STATUS_MS)
                 if (!isForeground) break
                 refreshStatus(light = true)
-                if (_coreState.value.coreRunning) {
-                    refreshConnections()
-                }
                 tick++
-                if (tick % 2 == 0 && _coreState.value.coreRunning) refreshProxies()
+                if (tick % POLL_HEAVY_EVERY == 0 && _coreState.value.coreRunning) {
+                    refreshConnections()
+                    refreshProxies()
+                }
             }
         }
     }
@@ -647,84 +680,187 @@ class CoreRepository(
                 emitMessage(if (coreReachable()) "还没有可测速的策略组，请先导入订阅" else "内核未启动，请先开启代理")
                 return@launch
             }
-            runSpeedTest(group.name, autoSelectBest = true)
+            launchSpeedTest(group.name, autoSelectBest = true)
         }
     }
 
     fun speedTestGroup(groupName: String, autoSelectBest: Boolean = false) {
-        scope.launch { runSpeedTest(groupName, autoSelectBest) }
+        scope.launch { launchSpeedTest(groupName, autoSelectBest) }
+    }
+
+    /**
+     * Collects the facts that actually matter when the proxy "looks running but nothing works":
+     * bound interface vs Android's uplink, leftover policy rules, foreign TUN devices, log size.
+     */
+    fun refreshDiagnostics() {
+        scope.launch {
+            _diagnosticsState.update { it.copy(loading = true) }
+            val uplink = NetworkRecovery.currentUplinkInterface(app)
+            val liveCfg = api.configs()
+            val bound = liveCfg?.optString("interface-name").orEmpty()
+            val sh = RootShell.exec(
+                "D=$DIR; " +
+                    "echo core=$(cat $D/.version 2>/dev/null); " +
+                    "echo running=$(sh $D/ctl.sh status 2>/dev/null); " +
+                    "echo rules=$(ip rule show 2>/dev/null | grep -c 'lookup 2022'); " +
+                    "echo routes=$(ip route show table 2022 2>/dev/null | wc -l | tr -d ' '); " +
+                    "echo tun=$(ip -o link show 2>/dev/null | sed -n 's/^[0-9]*: \([^:@]*\).*/\1/p' | grep -E '^(tun|utun|wg|sing)' | tr '\n' ','); " +
+                    "echo logkb=$(( $(wc -c < $D/logs/core.log 2>/dev/null || echo 0) / 1024 )); " +
+                    "echo backup=$(test -s $D/bin/mihomo.prev.gz && echo yes || echo no); " +
+                    "echo ctl=$(sha256sum $D/ctl.sh 2>/dev/null | cut -c1-12)",
+                25
+            ).out
+            val kv = sh.lines().mapNotNull { line ->
+                val i = line.indexOf('=')
+                if (i <= 0) null else line.substring(0, i) to line.substring(i + 1).trim()
+            }.toMap()
+            val rows = buildList {
+                add("应用版本" to BuildConfig.VERSION_NAME)
+                add("内核版本" to kv["core"].orEmpty().ifBlank { core.installedVersion().ifBlank { "-" } })
+                add("内核状态" to if (api.version() != null) "运行中（API 正常）" else kv["running"].orEmpty().ifBlank { "未运行" })
+                add("内置内核" to bundledCoreVersion)
+                add("Android 当前网络" to uplink.ifBlank { "-" })
+                add("内核绑定网卡" to bound.ifBlank { "未绑定（依赖自动探测）" })
+                add("策略规则数（table 2022）" to kv["rules"].orEmpty())
+                add("路由数（table 2022）" to kv["routes"].orEmpty())
+                add("其它 TUN 设备" to kv["tun"].orEmpty().ifBlank { "无" })
+                add("内核日志大小" to (kv["logkb"]?.toLongOrNull()?.let { "${it} KB" } ?: "-"))
+                add("回滚备份" to if (kv["backup"] == "yes") "已保留" else "无")
+                add("ctl.sh 校验值" to kv["ctl"].orEmpty())
+            }
+            _diagnosticsState.update { DiagnosticsUiState(loading = false, rows = rows, loadedAt = System.currentTimeMillis()) }
+        }
+    }
+
+    fun exportDiagnosticsReport(onReady: (String) -> Unit) {
+        val s = _diagnosticsState.value
+        val text = buildString {
+            appendLine("TunClash 诊断报告")
+            appendLine("生成时间: " + SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US).format(Date()))
+            s.rows.forEach { (k, v) -> appendLine("$k: $v") }
+        }
+        scope.launch { onReady(text) }
+    }
+
+    fun cancelSpeedTest() {
+        val job = speedTestJob
+        if (job == null || !job.isActive) return
+        job.cancel()
+        speedTestJob = null
+        _speedTestState.value = SpeedTestState()
+        _coreState.update { it.copy(busy = false) }
+        emitMessage("已取消测速")
     }
 
     private fun coreReachable(): Boolean = api.version() != null || core.status()
 
     /**
-     * Tests every member of [groupName] via mihomo's `/group/{name}/delay`.
+     * Resolves a policy group into its real leaf nodes.
      *
-     * mihomo applies the `timeout` query parameter to the WHOLE group round (context deadline)
-     * and answers 504 when nothing responded, so the old null-check reported "请确认内核在运行"
-     * even for a healthy kernel. Keep the HTTP status and say what really happened; 8s also
-     * gives slow-but-alive nodes a fair chance in large/nested groups.
+     * mihomo's `/group/{name}/delay` recurses into nested groups (选择组 → 自动选择 → 地区组 …),
+     * so one click used to re-test the same nodes several times over and could blow the whole
+     * round's deadline. Walking the tree here lets us test each leaf exactly once and show
+     * real progress.
      */
-    private suspend fun runSpeedTest(groupName: String, autoSelectBest: Boolean) {
-        _coreState.update { it.copy(busy = true) }
-        try {
-            if (_proxiesState.value.groups.isEmpty()) refreshProxies()
-            val probeTimeoutMs = 8000
-            val probe = api.groupDelayResult(groupName, timeoutMs = probeTimeoutMs)
-            if (probe == null) {
-                emitMessage(
-                    if (coreReachable()) "测速请求没有响应，请重启内核后再试"
-                    else "内核未启动，请先开启代理"
-                )
-                return
-            }
-            when {
-                probe.status == 401 -> {
-                    emitMessage("内核 API 鉴权失败，请在设置里重启内核")
-                    return
-                }
-                probe.status == 404 -> {
-                    emitMessage("策略组「$groupName」不存在，请重新切换订阅")
-                    return
-                }
-                probe.status == 504 || probe.status == 408 -> {
-                    emitMessage("测速超时：所有节点在 ${probeTimeoutMs / 1000} 秒内都没响应，请检查节点或订阅")
-                    return
-                }
-                !probe.ok -> {
-                    emitMessage("测速失败（HTTP ${probe.status}），请查看内核日志")
-                    return
-                }
-            }
-            val res = probe.body ?: org.json.JSONObject()
-            val delays = HashMap<String, Int>()
-            val keys = res.keys()
-            while (keys.hasNext()) {
-                val k = keys.next()
-                delays[k] = res.optInt(k, 0)
-            }
-            _proxiesState.update { st ->
-                st.copy(nodes = st.nodes.map { n ->
-                    val d = delays[n.name]
-                    if (d == null) n else n.copy(delay = d, alive = d > 0)
-                })
-            }
-            val aliveDelays = delays.filter { it.value > 0 && !ConfigComposer.isJunkNode(it.key) }
-            val best = aliveDelays.minByOrNull { it.value }
-            if (best != null) {
-                if (autoSelectBest) {
-                    api.select(groupName, best.key)
-                    delay(200)
-                    refreshProxies()
-                    emitMessage("已自动选择最快节点：${best.key} · ${best.value}ms")
-                } else {
-                    emitMessage("测速完成：${aliveDelays.size} 个可用 · 最快 ${best.value}ms")
-                }
+    internal fun leafNodesOf(groupName: String): List<String> {
+        val groups = _proxiesState.value.groups.associateBy { it.name }
+        val leaves = LinkedHashSet<String>()
+        val guard = HashSet<String>()
+        fun walk(name: String, depth: Int) {
+            if (depth > 4 || !guard.add(name)) return
+            val nested = groups[name]
+            if (nested == null) {
+                if (name.isNotBlank() && !ConfigComposer.isJunkNode(name)) leaves += name
             } else {
-                emitMessage("全部节点超时，请检查订阅或网络")
+                nested.nodes.forEach { walk(it, depth + 1) }
             }
+        }
+        walk(groupName, 0)
+        return leaves.filter { it != "DIRECT" && it != "REJECT" && it != "GLOBAL" }
+    }
+
+    private suspend fun launchSpeedTest(groupName: String, autoSelectBest: Boolean) {
+        speedTestJob?.cancel()
+        val job = scope.launch { runSpeedTest(groupName, autoSelectBest) }
+        speedTestJob = job
+        job.join()
+    }
+
+    /** Tests [groupName]'s leaf nodes in parallel (bounded), reporting progress as it goes. */
+    private suspend fun runSpeedTest(groupName: String, autoSelectBest: Boolean) = coroutineScope {
+        if (groupName.isBlank()) {
+            emitMessage("请先选择要测速的策略组")
+            return@coroutineScope
+        }
+        if (_proxiesState.value.groups.isEmpty()) refreshProxies()
+        val targets = leafNodesOf(groupName)
+        if (targets.isEmpty()) {
+            emitMessage("策略组「$groupName」里没有可测速的节点")
+            return@coroutineScope
+        }
+        _coreState.update { it.copy(busy = true) }
+        _speedTestState.value = SpeedTestState(running = true, groupName = groupName, total = targets.size)
+        val delays = java.util.concurrent.ConcurrentHashMap<String, Int>()
+        val semaphore = Semaphore(SPEED_TEST_CONCURRENCY)
+        val startedAt = System.currentTimeMillis()
+        try {
+            targets.map { node ->
+                async(Dispatchers.IO) {
+                    semaphore.withPermit {
+                        val ms = api.delay(node, timeoutMs = SPEED_TEST_TIMEOUT_MS)
+                        if (ms > 0) delays[node] = ms
+                        _speedTestState.update {
+                            it.copy(
+                                done = it.done + 1,
+                                alive = delays.size,
+                                fastestNode = delays.minByOrNull { e -> e.value }?.key ?: it.fastestNode,
+                                fastestDelay = delays.minOfOrNull { e -> e.value } ?: it.fastestDelay
+                            )
+                        }
+                        if (ms > 0) {
+                            _proxiesState.update { st ->
+                                st.copy(nodes = st.nodes.map { n ->
+                                    if (n.name == node) n.copy(delay = ms, alive = true) else n
+                                })
+                            }
+                        } else {
+                            _proxiesState.update { st ->
+                                st.copy(nodes = st.nodes.map { n ->
+                                    if (n.name == node) n.copy(delay = 0, alive = false) else n
+                                })
+                            }
+                        }
+                    }
+                }
+            }.awaitAll()
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
         } finally {
             _coreState.update { it.copy(busy = false) }
+        }
+        if (!isActive) return@coroutineScope
+        val best = delays.minByOrNull { it.value }
+        _speedTestState.value = SpeedTestState(
+            running = false,
+            groupName = groupName,
+            done = targets.size,
+            total = targets.size,
+            alive = delays.size,
+            fastestNode = best?.key.orEmpty(),
+            fastestDelay = best?.value ?: 0
+        )
+        val elapsedSec = ((System.currentTimeMillis() - startedAt) / 1000.0)
+        if (best == null) {
+            emitMessage("全部节点超时（${"%.1f".format(elapsedSec)}s），请检查订阅或网络")
+            return@coroutineScope
+        }
+        if (autoSelectBest) {
+            api.select(groupName, best.key)
+            delay(200)
+            refreshProxies()
+            emitMessage("已自动选择最快节点：${best.key} · ${best.value}ms")
+        } else {
+            emitMessage("测速完成：${delays.size}/${targets.size} 可用 · 最快 ${best.value}ms")
         }
     }
 
@@ -961,6 +1097,18 @@ class CoreRepository(
     }
 
     fun checkAppUpdate() {
+        // GitHub allows 60 anonymous API calls/hour and the proxy path can be slow; reuse a
+        // recent answer instead of hammering the endpoint on every settings visit.
+        val cached = lastAppUpdateCheck
+        if (cached != null && System.currentTimeMillis() - cached.first < APP_UPDATE_TTL_MS &&
+            _updateState.value.appUpdateVersion == cached.second
+        ) {
+            emitMessage(
+                if (cached.second.isBlank()) "已是最新版本 v${BuildConfig.VERSION_NAME}"
+                else "发现新版本 v${cached.second}（缓存结果）"
+            )
+            return
+        }
         emitMessage("正在检查更新…")
         scope.launch {
             _coreState.update { it.copy(busy = true) }
@@ -970,6 +1118,7 @@ class CoreRepository(
                     ?: CoreUpdater.latestRelease("De4869/tunclash", false)
                 if (rel != null) {
                     val latest = rel.tag.trim().removePrefix("v")
+                    lastAppUpdateCheck = System.currentTimeMillis() to if (latest == current) "" else latest
                     if (latest == current) {
                         _updateState.update {
                             it.copy(appUpdateChecked = true, appUpdateLatest = current, appUpdateVersion = "", appUpdateError = "")

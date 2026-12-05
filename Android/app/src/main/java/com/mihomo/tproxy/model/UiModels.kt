@@ -18,6 +18,19 @@ data class CoreUiState(
     val connected: Boolean get() = coreRunning && !paused
 }
 
+/** Progress of the in-flight "test every node in this group" run. */
+data class SpeedTestState(
+    val running: Boolean = false,
+    val groupName: String = "",
+    val done: Int = 0,
+    val total: Int = 0,
+    val alive: Int = 0,
+    val fastestNode: String = "",
+    val fastestDelay: Int = 0
+) {
+    val progress: Float get() = if (total <= 0) 0f else done.toFloat() / total
+}
+
 data class ProxiesUiState(
     val groups: List<GroupInfo> = emptyList(),
     val nodes: List<NodeInfo> = emptyList()
@@ -87,6 +100,13 @@ data class UpdateUiState(
     val coreUpdateUrl: String = "",
     val updatingCore: Boolean = false,
     val coreUpdateProgress: Int = 0
+)
+
+/** One row of the built-in diagnostics report (label to value). */
+data class DiagnosticsUiState(
+    val loading: Boolean = false,
+    val rows: List<Pair<String, String>> = emptyList(),
+    val loadedAt: Long = 0L
 )
 
 data class PlatformResult(

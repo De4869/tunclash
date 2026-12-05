@@ -93,6 +93,7 @@ import androidx.navigation.compose.rememberNavController
 import com.mihomo.tproxy.ui.AddProfileDialog
 import com.mihomo.tproxy.ui.AppsScreen
 import com.mihomo.tproxy.ui.ConnectionsScreen
+import com.mihomo.tproxy.ui.DiagnosticsScreen
 import com.mihomo.tproxy.ui.ExpressiveLoadingIndicator
 import com.mihomo.tproxy.ui.HomeScreen
 import com.mihomo.tproxy.ui.LogsScreen
@@ -120,6 +121,7 @@ object Routes {
     const val APPS = "apps"
     const val TEST = "test"
     const val CONNECTIONS = "connections"
+    const val DIAGNOSTICS = "diagnostics"
 
     val topLevel = listOf(HOME, NODES, SUBS, SETTINGS)
 }
@@ -220,6 +222,7 @@ fun AppRoot(factory: AppViewModelFactory, initialScreen: String = "") {
                 "logs" -> navController.navigate(Routes.LOGS)
                 "apps" -> navController.navigate(Routes.APPS)
                 "connections" -> navController.navigate(Routes.CONNECTIONS)
+                "diagnostics" -> navController.navigate(Routes.DIAGNOSTICS)
             }
         }
 
@@ -324,7 +327,8 @@ fun AppRoot(factory: AppViewModelFactory, initialScreen: String = "") {
                                     vm = settingsVm,
                                     onOpenApps = { navController.navigate(Routes.APPS) },
                                     onOpenLogs = { navController.navigate(Routes.LOGS) },
-                                    onOpenConnections = { navController.navigate(Routes.CONNECTIONS) }
+                                    onOpenConnections = { navController.navigate(Routes.CONNECTIONS) },
+                                    onOpenDiagnostics = { navController.navigate(Routes.DIAGNOSTICS) }
                                 )
                             }
                             composable(
@@ -353,6 +357,15 @@ fun AppRoot(factory: AppViewModelFactory, initialScreen: String = "") {
                                 popExitTransition = { slideOutHorizontally(subEnterSpring) { (it * 0.25f).toInt() } + fadeOut(tween(180)) }
                             ) {
                                 AppsScreen(vm = settingsVm, onBack = { navController.popBackStack() })
+                            }
+                            composable(
+                                route = Routes.DIAGNOSTICS,
+                                enterTransition = { slideInHorizontally(subEnterSpring) { (it * 0.24f).toInt() } + fadeIn(tween(220, easing = FastOutSlowInEasing)) },
+                                exitTransition = { slideOutHorizontally(subEnterSpring) { -(it * 0.08f).toInt() } + fadeOut(tween(160)) },
+                                popEnterTransition = { slideInHorizontally(subEnterSpring) { -(it * 0.12f).toInt() } + fadeIn(tween(220)) },
+                                popExitTransition = { slideOutHorizontally(subEnterSpring) { (it * 0.25f).toInt() } + fadeOut(tween(180)) }
+                            ) {
+                                DiagnosticsScreen(vm = settingsVm, onBack = { navController.popBackStack() })
                             }
                             composable(
                                 route = Routes.TEST,

@@ -39,6 +39,7 @@ import androidx.compose.material.icons.rounded.Route
 import androidx.compose.material.icons.rounded.Security
 import androidx.compose.material.icons.rounded.SystemUpdate
 import androidx.compose.material.icons.rounded.Terminal
+import androidx.compose.material.icons.rounded.Troubleshoot
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.Update
 import androidx.compose.material3.AlertDialog
@@ -76,7 +77,8 @@ fun SettingsScreen(
     vm: SettingsViewModel,
     onOpenApps: () -> Unit,
     onOpenLogs: () -> Unit,
-    onOpenConnections: () -> Unit = {}
+    onOpenConnections: () -> Unit = {},
+    onOpenDiagnostics: () -> Unit = {}
 ) {
     val s by vm.settings.collectAsStateWithLifecycle()
     val core by vm.coreState.collectAsStateWithLifecycle()
@@ -365,6 +367,13 @@ fun SettingsScreen(
                 leadingIcon = Icons.Rounded.Terminal,
                 position = ExpressiveItemPosition.MIDDLE,
                 onClick = onOpenLogs
+            )
+            ExpressiveListItem(
+                title = "运行诊断",
+                subtitle = "网卡绑定 / 残留规则 / 冲突检测 / 日志大小",
+                leadingIcon = Icons.Rounded.Troubleshoot,
+                position = ExpressiveItemPosition.MIDDLE,
+                onClick = onOpenDiagnostics
             )
             ExpressiveListItem(
                 title = "开机自启",

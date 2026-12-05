@@ -175,6 +175,9 @@ object RootShell {
     @Volatile
     private var persistentSupported: Boolean = true
 
+    @Volatile
+    private var persistentRetryAtMs: Long = 0L
+
     private val sessionLock = Any()
     private var session: PersistentShell? = null
 
@@ -184,11 +187,23 @@ object RootShell {
             return execOneShot(cmd, timeoutSec, stdin)
         }
         val activeSu = working
-        if (activeSu != null && persistentSupported) {
+        if (activeSu != null && persistentUsable()) {
             val r = execPersistent(activeSu, cmd, timeoutSec)
             if (r != null) return r
         }
         return execOneShot(cmd, timeoutSec, null)
+    }
+
+    /**
+     * A single failed handshake used to disable the persistent shell for the app's lifetime,
+     * which silently made every later command pay a fresh `su` fork. Retry periodically instead.
+     */
+    private fun persistentUsable(): Boolean {
+        if (persistentSupported) return true
+        val now = System.currentTimeMillis()
+        if (now < persistentRetryAtMs) return false
+        persistentSupported = true
+        return true
     }
 
     private fun execPersistent(su: String, cmd: String, timeoutSec: Long): ShellResult? {
@@ -222,7 +237,8 @@ object RootShell {
         }
         opened.close()
         persistentSupported = false
-        Log.w(TAG, "persistent su handshake failed for $su, falling back to one-shot")
+        persistentRetryAtMs = System.currentTimeMillis() + PERSISTENT_RETRY_MS
+        Log.w(TAG, "persistent su handshake failed for $su, falling back to one-shot for ${PERSISTENT_RETRY_MS / 1000}s")
         return null
     }
 
@@ -295,10 +311,14 @@ object RootShell {
         return ok
     }
 
+    /** Retry the persistent shell at most once a minute after a failed handshake. */
+    private const val PERSISTENT_RETRY_MS = 60_000L
+
     fun invalidate() {
         cached = null
         working = null
         persistentSupported = true
+        persistentRetryAtMs = 0L
         synchronized(sessionLock) { closeSessionLocked() }
     }
 }
