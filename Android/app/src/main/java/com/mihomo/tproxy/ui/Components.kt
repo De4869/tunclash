@@ -1064,9 +1064,21 @@ fun regionCodeOf(name: String): String {
         n.contains("荷兰") || n.contains("nl") -> "NL"
         n.contains("加拿大") || n.contains("canada") || n.contains("ca ") -> "CA"
         n.contains("澳大利亚") || n.contains("悉尼") || n.contains("au ") -> "AU"
-        n.contains("俄罗斯") || n.contains("ru ") -> "RU"
-        n.contains("土耳其") || n.contains("tr ") -> "TR"
-        n.contains("印度") || n.contains("india") -> "IN"
+        n.contains("俄罗斯") || n.contains("俄·") || n.contains("ru ") -> "RU"
+        n.contains("土耳其") || n.contains("土·") || n.contains("tr ") -> "TR"
+        n.contains("印度") || n.contains("印·") || n.contains("india") -> "IN"
+        n.contains("意大利") || n.contains("意·") || n.contains("italy") -> "IT"
+        n.contains("瑞士") || n.contains("苏黎世") -> "CH"
+        n.contains("瑞典") || n.contains("斯德哥尔摩") -> "SE"
+        n.contains("越南") || n.contains("胡志明") -> "VN"
+        n.contains("泰国") || n.contains("曼谷") -> "TH"
+        n.contains("马来") || n.contains("吉隆坡") -> "MY"
+        n.contains("波兰") || n.contains("华沙") -> "PL"
+        n.contains("乌克兰") -> "UA"
+        n.contains("爱尔兰") || n.contains("都柏林") -> "IE"
+        n.contains("西班牙") || n.contains("马德里") -> "ES"
+        n.contains("巴西") || n.contains("圣保罗") -> "BR"
+        n.contains("中国") || n.contains("回国") -> "CN"
         n.contains("自动") || n.contains("auto") -> "AUTO"
         n.contains("故障") || n.contains("fallback") -> "FB"
         n.contains("负载") || n.contains("balance") -> "LB"
@@ -1079,27 +1091,18 @@ fun regionCodeOf(name: String): String {
 fun RegionAvatar(
     name: String,
     selected: Boolean,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    overrideCountryCode: String = ""
 ) {
-    val cs = MaterialTheme.colorScheme
-    val code = remember(name) { regionCodeOf(name) }
-    Box(
-        modifier = modifier
-            .size(40.dp)
-            .clip(RoundedCornerShape(14.dp))
-            .background(if (selected) cs.primary else cs.surfaceContainerHigh),
-        contentAlignment = Alignment.Center
-    ) {
-        Text(
-            text = code,
-            style = MaterialTheme.typography.labelMedium.copy(
-                fontWeight = FontWeight.Bold,
-                letterSpacing = 0.sp
-            ),
-            color = if (selected) cs.onPrimary else cs.onSurfaceVariant,
-            maxLines = 1
-        )
+    val resolvedCode = remember(name, overrideCountryCode) {
+        overrideCountryCode.trim().uppercase().ifBlank { regionCodeOf(name) }
     }
+    RegionFlagAvatar(
+        code = resolvedCode,
+        selected = selected,
+        modifier = modifier,
+        size = 40.dp
+    )
 }
 
 /**

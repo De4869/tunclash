@@ -113,6 +113,12 @@ class CoreRepository(
     @Volatile
     private var lastTrafficPersistMs = 0L
 
+    @Volatile
+    private var lastIpNodeKey = ""
+
+    @Volatile
+    private var lastIpProbeMs = 0L
+
     private var trafficJob: Job? = null
     private var logJob: Job? = null
     private var logFlushJob: Job? = null
@@ -416,6 +422,9 @@ class CoreRepository(
             _trafficState.update { it.copy(upSpeed = 0L, downSpeed = 0L) }
             _proxiesState.value = ProxiesUiState()
             _connectionsState.value = ConnectionsUiState()
+            _outboundIpState.value = OutboundIpState()
+            lastIpNodeKey = ""
+            lastIpProbeMs = 0L
             _coreState.update {
                 it.copy(
                     coreRunning = false,
@@ -554,11 +563,45 @@ class CoreRepository(
         }
         _proxiesState.value = ProxiesUiState(groups = groups.sortedBy(order), nodes = nodes)
         profileRepo.syncMergedNodeCount(nodes.size)
+        maybeCalibrateOutboundIp()
+    }
+
+    private fun resolveActiveLeafNode(groups: List<GroupInfo>): String {
+        val group = groups.firstOrNull { it.name == ConfigComposer.TARGET }
+            ?: groups.firstOrNull { it.type == "Selector" && it.name != "GLOBAL" }
+            ?: groups.firstOrNull()
+        var current = group?.now ?: ""
+        var guard = 0
+        while (guard < 3) {
+            val nested = groups.firstOrNull { it.name == current }
+            if (nested == null || nested.now.isBlank() || nested.now == current) break
+            current = nested.now
+            guard++
+        }
+        return current
+    }
+
+    private fun maybeCalibrateOutboundIp() {
+        val st = _coreState.value
+        if (!isForeground || !st.connected || st.mode == "direct") return
+        val leaf = resolveActiveLeafNode(_proxiesState.value.groups)
+        if (leaf.isBlank() || leaf.equals("DIRECT", ignoreCase = true)) return
+        val now = System.currentTimeMillis()
+        val sameNode = leaf == lastIpNodeKey
+        if (sameNode && (_outboundIpState.value.countryCode.isNotBlank() || now - lastIpProbeMs < 15_000L)) {
+            return
+        }
+        if (_outboundIpState.value.loading) return
+        lastIpNodeKey = leaf
+        lastIpProbeMs = now
+        checkOutboundIp()
     }
 
     fun selectNode(group: String, node: String) {
         scope.launch {
             api.select(group, node)
+            lastIpNodeKey = ""
+            _outboundIpState.value = OutboundIpState()
             delay(120)
             refreshProxies()
             emitMessage("已切换: $node")

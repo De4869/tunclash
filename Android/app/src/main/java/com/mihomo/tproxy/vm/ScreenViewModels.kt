@@ -31,6 +31,7 @@ class HomeViewModel(
     val proxiesState: StateFlow<ProxiesUiState> = coreRepo.proxiesState
     val trafficState: StateFlow<TrafficUiState> = coreRepo.trafficState
     val connectionsState: StateFlow<ConnectionsUiState> = coreRepo.connectionsState
+    val outboundIpState: StateFlow<OutboundIpState> = coreRepo.outboundIpState
     val profiles: StateFlow<List<Profile>> = settingsRepo.profiles
     val activeId: StateFlow<String> = settingsRepo.activeId
     val settings: StateFlow<ProxySettings> = settingsRepo.settings

@@ -75,6 +75,7 @@ fun HomeScreen(
 ) {
     val state by vm.coreState.collectAsStateWithLifecycle()
     val proxies by vm.proxiesState.collectAsStateWithLifecycle()
+    val outboundIp by vm.outboundIpState.collectAsStateWithLifecycle()
     val profiles by vm.profiles.collectAsStateWithLifecycle()
     val activeId by vm.activeId.collectAsStateWithLifecycle()
     val settings by vm.settings.collectAsStateWithLifecycle()
@@ -232,7 +233,16 @@ fun HomeScreen(
                         .padding(horizontal = 14.dp, vertical = 11.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    RegionAvatar(name = current.ifBlank { "NET" }, selected = state.connected)
+                    val flagOverride = if (state.connected && state.mode != "direct" && outboundIp.countryCode.isNotBlank()) {
+                        outboundIp.countryCode
+                    } else {
+                        ""
+                    }
+                    RegionAvatar(
+                        name = current.ifBlank { "NET" },
+                        selected = state.connected,
+                        overrideCountryCode = flagOverride
+                    )
                     Spacer(Modifier.width(12.dp))
                     Column(Modifier.weight(1f)) {
                         Text(

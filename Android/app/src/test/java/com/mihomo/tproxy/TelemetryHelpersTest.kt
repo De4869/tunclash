@@ -3,6 +3,9 @@ package com.mihomo.tproxy
 import com.mihomo.tproxy.model.formatNetworkSwitchBanner
 import com.mihomo.tproxy.model.maskIpAddress
 import com.mihomo.tproxy.model.parseConnectionsSnapshot
+import com.mihomo.tproxy.ui.isTwoLetterIso
+import com.mihomo.tproxy.ui.isoToFlagEmoji
+import com.mihomo.tproxy.ui.normalizeFlagCode
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -92,5 +95,15 @@ class TelemetryHelpersTest {
         assertEquals("c1", snap.connections[1].id)
         assertEquals("8.8.8.8", snap.connections[1].displayHost)
         assertTrue(snap.connections[1].isDirect)
+    }
+
+    @Test
+    fun flagHelpersNormalizeUkAndEncodeIsoFlagEmoji() {
+        assertEquals("GB", normalizeFlagCode("uk"))
+        assertEquals("JP", normalizeFlagCode("jp"))
+        assertTrue(isTwoLetterIso("JP"))
+        assertFalse(isTwoLetterIso("AUTO"))
+        assertEquals("\uD83C\uDDEF\uD83C\uDDF5", isoToFlagEmoji("JP"))
+        assertEquals("\uD83C\uDDFA\uD83C\uDDF8", isoToFlagEmoji("US"))
     }
 }

@@ -210,22 +210,22 @@ private fun OutboundIpCard(
                 .padding(horizontal = 14.dp, vertical = 12.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Box(
-                modifier = Modifier
-                    .size(40.dp)
-                    .clip(RoundedCornerShape(14.dp))
-                    .background(if (ipState.countryCode.isNotBlank()) cs.primary else cs.surfaceContainerHigh),
-                contentAlignment = Alignment.Center
-            ) {
-                if (ipState.loading) {
+            if (ipState.loading && ipState.countryCode.isBlank()) {
+                Box(
+                    modifier = Modifier
+                        .size(40.dp)
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(cs.surfaceContainerHigh),
+                    contentAlignment = Alignment.Center
+                ) {
                     ExpressiveLoadingIndicator(modifier = Modifier.size(18.dp), color = cs.primary)
-                } else {
-                    Text(
-                        text = ipState.countryCode.ifBlank { "IP" },
-                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
-                        color = if (ipState.countryCode.isNotBlank()) cs.onPrimary else cs.onSurfaceVariant
-                    )
                 }
+            } else {
+                RegionFlagAvatar(
+                    code = ipState.countryCode.ifBlank { "NET" },
+                    selected = ipState.countryCode.isNotBlank(),
+                    size = 40.dp
+                )
             }
             Spacer(Modifier.width(12.dp))
             Column(
