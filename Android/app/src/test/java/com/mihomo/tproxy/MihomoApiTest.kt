@@ -5,6 +5,7 @@ import com.mihomo.tproxy.core.NetworkRecovery
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -21,6 +22,8 @@ class MihomoApiTest {
     private lateinit var server: ServerSocket
     private lateinit var api: MihomoApi
     private val requests = CopyOnWriteArrayList<String>()
+    @Volatile
+    private var currentInterfaceName = ""
     private val running = AtomicBoolean(true)
     private val pool = Executors.newCachedThreadPool()
 
@@ -48,6 +51,7 @@ class MihomoApiTest {
                         }
                         requests += "$method $path|$auth"
                         val body = when {
+                            method == "GET" && path == "/configs" -> """{"mode":"rule","interface-name":"$currentInterfaceName"}"""
                             method == "GET" && path == "/proxies" -> """
                                 {
                                   "proxies": {
@@ -110,7 +114,9 @@ class MihomoApiTest {
 
     @Test
     fun networkRecoveryRebindsInterfaceClosesConnectionsFlushesDnsAndProbesAutoGroups() = runBlocking {
+        currentInterfaceName = "rmnet_data0"
         val result = NetworkRecovery.recover(api, transportLabel = "Wi-Fi", interfaceName = "wlan0", probeTimeoutMs = 1000)
+        assertFalse(result.alreadyHandled)
         assertTrue(result.reboundInterface)
         assertTrue(result.closedConnections)
         assertTrue(result.flushedDns)
@@ -121,5 +127,17 @@ class MihomoApiTest {
         assertTrue(requests.any { it.startsWith("DELETE /connections") })
         assertTrue(requests.any { it.startsWith("POST /cache/dns/flush") })
         assertEquals(2, requests.count { it.startsWith("GET /group/") })
+    }
+
+    @Test
+    fun networkRecoverySkipsDuplicateDropWhenNetwatchAlreadyReboundInterface() = runBlocking {
+        currentInterfaceName = "wlan0"
+        val result = NetworkRecovery.recover(api, transportLabel = "Wi-Fi", interfaceName = "wlan0", probeTimeoutMs = 1000)
+        assertTrue(result.alreadyHandled)
+        assertFalse(result.reboundInterface)
+        assertFalse(result.closedConnections)
+        assertFalse(result.flushedDns)
+        assertEquals(0, result.probedGroups)
+        assertFalse(requests.any { it.startsWith("DELETE /connections") })
     }
 }

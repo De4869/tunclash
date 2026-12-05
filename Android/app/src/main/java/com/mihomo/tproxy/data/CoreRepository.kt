@@ -257,6 +257,9 @@ class CoreRepository(
         val res = NetworkRecovery.recover(api, transportLabel, interfaceName)
         refreshProxies()
         refreshConnections()
+        // Only show the floating in-app pill for live foreground handoffs we actually performed
+        // (suppress stale queued callbacks delivered after HyperOS unfreezes the process).
+        if (res.alreadyHandled || !isForeground) return
         val msg = formatNetworkSwitchBanner(transportLabel, res.elapsedMs)
         _coreState.update { it.copy(lastNetworkEvent = msg) }
         networkBannerJob?.cancel()

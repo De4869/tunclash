@@ -1,17 +1,25 @@
 package com.mihomo.tproxy
 
 import android.os.Bundle
+import android.view.HapticFeedbackConstants
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.FastOutLinearInEasing
+import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -68,6 +76,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.LifecycleStartEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -81,7 +90,6 @@ import com.mihomo.tproxy.ui.AddProfileDialog
 import com.mihomo.tproxy.ui.AppsScreen
 import com.mihomo.tproxy.ui.ConnectionsScreen
 import com.mihomo.tproxy.ui.ExpressiveLoadingIndicator
-import com.mihomo.tproxy.ui.ExpressiveMotion
 import com.mihomo.tproxy.ui.HomeScreen
 import com.mihomo.tproxy.ui.LogsScreen
 import com.mihomo.tproxy.ui.NodesScreen
@@ -218,12 +226,59 @@ fun AppRoot(factory: AppViewModelFactory, initialScreen: String = "") {
                         .fillMaxSize()
                         .windowInsetsPadding(WindowInsets.statusBars)
                 ) {
+                    val tabEnterSpring = spring<androidx.compose.ui.unit.IntOffset>(dampingRatio = 0.88f, stiffness = 460f)
+                    val subEnterSpring = spring<androidx.compose.ui.unit.IntOffset>(dampingRatio = 0.86f, stiffness = 420f)
+
                     Box(Modifier.weight(1f)) {
                         NavHost(
                             navController = navController,
                             startDestination = Routes.HOME,
-                            enterTransition = { fadeIn(ExpressiveMotion.fastEffects()) },
-                            exitTransition = { fadeOut(ExpressiveMotion.fastEffects()) }
+                            enterTransition = {
+                                val from = Routes.topLevel.indexOf(initialState.destination.route)
+                                val to = Routes.topLevel.indexOf(targetState.destination.route)
+                                if (from >= 0 && to >= 0 && from != to) {
+                                    val dir = if (to > from) 1 else -1
+                                    slideInHorizontally(tabEnterSpring) { (it * 0.08f * dir).toInt() } +
+                                        fadeIn(tween(240, easing = FastOutSlowInEasing))
+                                } else {
+                                    fadeIn(tween(220, easing = FastOutSlowInEasing))
+                                }
+                            },
+                            exitTransition = {
+                                val from = Routes.topLevel.indexOf(initialState.destination.route)
+                                val to = Routes.topLevel.indexOf(targetState.destination.route)
+                                if (from >= 0 && to >= 0 && from != to) {
+                                    val dir = if (to > from) 1 else -1
+                                    slideOutHorizontally(tabEnterSpring) { (-it * 0.06f * dir).toInt() } +
+                                        fadeOut(tween(170, easing = FastOutLinearInEasing))
+                                } else {
+                                    fadeOut(tween(160, easing = FastOutLinearInEasing))
+                                }
+                            },
+                            popEnterTransition = {
+                                val from = Routes.topLevel.indexOf(initialState.destination.route)
+                                val to = Routes.topLevel.indexOf(targetState.destination.route)
+                                if (from >= 0 && to >= 0 && from != to) {
+                                    val dir = if (to > from) 1 else -1
+                                    slideInHorizontally(tabEnterSpring) { (it * 0.08f * dir).toInt() } +
+                                        fadeIn(tween(240, easing = FastOutSlowInEasing))
+                                } else {
+                                    slideInHorizontally(subEnterSpring) { -(it * 0.12f).toInt() } +
+                                        fadeIn(tween(220, easing = FastOutSlowInEasing))
+                                }
+                            },
+                            popExitTransition = {
+                                val from = Routes.topLevel.indexOf(initialState.destination.route)
+                                val to = Routes.topLevel.indexOf(targetState.destination.route)
+                                if (from >= 0 && to >= 0 && from != to) {
+                                    val dir = if (to > from) 1 else -1
+                                    slideOutHorizontally(tabEnterSpring) { (-it * 0.06f * dir).toInt() } +
+                                        fadeOut(tween(170, easing = FastOutLinearInEasing))
+                                } else {
+                                    slideOutHorizontally(subEnterSpring) { (it * 0.25f).toInt() } +
+                                        fadeOut(tween(180, easing = FastOutLinearInEasing))
+                                }
+                            }
                         ) {
                             composable(Routes.HOME) {
                                 HomeScreen(
@@ -250,36 +305,48 @@ fun AppRoot(factory: AppViewModelFactory, initialScreen: String = "") {
                             }
                             composable(
                                 route = Routes.CONNECTIONS,
-                                enterTransition = { slideInHorizontally(ExpressiveMotion.defaultSpatial()) { it / 3 } + fadeIn(ExpressiveMotion.fastEffects()) },
-                                exitTransition = { slideOutHorizontally(ExpressiveMotion.defaultSpatial()) { it / 3 } + fadeOut(ExpressiveMotion.fastEffects()) }
+                                enterTransition = { slideInHorizontally(subEnterSpring) { (it * 0.24f).toInt() } + fadeIn(tween(220, easing = FastOutSlowInEasing)) },
+                                exitTransition = { slideOutHorizontally(subEnterSpring) { -(it * 0.08f).toInt() } + fadeOut(tween(160)) },
+                                popEnterTransition = { slideInHorizontally(subEnterSpring) { -(it * 0.12f).toInt() } + fadeIn(tween(220)) },
+                                popExitTransition = { slideOutHorizontally(subEnterSpring) { (it * 0.25f).toInt() } + fadeOut(tween(180)) }
                             ) {
                                 ConnectionsScreen(vm = connectionsVm, onBack = { navController.popBackStack() })
                             }
                             composable(
                                 route = Routes.LOGS,
-                                enterTransition = { slideInHorizontally(ExpressiveMotion.defaultSpatial()) { it / 3 } + fadeIn(ExpressiveMotion.fastEffects()) },
-                                exitTransition = { slideOutHorizontally(ExpressiveMotion.defaultSpatial()) { it / 3 } + fadeOut(ExpressiveMotion.fastEffects()) }
+                                enterTransition = { slideInHorizontally(subEnterSpring) { (it * 0.24f).toInt() } + fadeIn(tween(220, easing = FastOutSlowInEasing)) },
+                                exitTransition = { slideOutHorizontally(subEnterSpring) { -(it * 0.08f).toInt() } + fadeOut(tween(160)) },
+                                popEnterTransition = { slideInHorizontally(subEnterSpring) { -(it * 0.12f).toInt() } + fadeIn(tween(220)) },
+                                popExitTransition = { slideOutHorizontally(subEnterSpring) { (it * 0.25f).toInt() } + fadeOut(tween(180)) }
                             ) {
                                 LogsScreen(vm = logsVm, onBack = { navController.popBackStack() })
                             }
                             composable(
                                 route = Routes.APPS,
-                                enterTransition = { slideInHorizontally(ExpressiveMotion.defaultSpatial()) { it / 3 } + fadeIn(ExpressiveMotion.fastEffects()) },
-                                exitTransition = { slideOutHorizontally(ExpressiveMotion.defaultSpatial()) { it / 3 } + fadeOut(ExpressiveMotion.fastEffects()) }
+                                enterTransition = { slideInHorizontally(subEnterSpring) { (it * 0.24f).toInt() } + fadeIn(tween(220, easing = FastOutSlowInEasing)) },
+                                exitTransition = { slideOutHorizontally(subEnterSpring) { -(it * 0.08f).toInt() } + fadeOut(tween(160)) },
+                                popEnterTransition = { slideInHorizontally(subEnterSpring) { -(it * 0.12f).toInt() } + fadeIn(tween(220)) },
+                                popExitTransition = { slideOutHorizontally(subEnterSpring) { (it * 0.25f).toInt() } + fadeOut(tween(180)) }
                             ) {
                                 AppsScreen(vm = settingsVm, onBack = { navController.popBackStack() })
                             }
                             composable(
                                 route = Routes.TEST,
-                                enterTransition = { slideInHorizontally(ExpressiveMotion.defaultSpatial()) { it / 3 } + fadeIn(ExpressiveMotion.fastEffects()) },
-                                exitTransition = { slideOutHorizontally(ExpressiveMotion.defaultSpatial()) { it / 3 } + fadeOut(ExpressiveMotion.fastEffects()) }
+                                enterTransition = { slideInHorizontally(subEnterSpring) { (it * 0.24f).toInt() } + fadeIn(tween(220, easing = FastOutSlowInEasing)) },
+                                exitTransition = { slideOutHorizontally(subEnterSpring) { -(it * 0.08f).toInt() } + fadeOut(tween(160)) },
+                                popEnterTransition = { slideInHorizontally(subEnterSpring) { -(it * 0.12f).toInt() } + fadeIn(tween(220)) },
+                                popExitTransition = { slideOutHorizontally(subEnterSpring) { (it * 0.25f).toInt() } + fadeOut(tween(180)) }
                             ) {
                                 TestScreen(vm = testVm, onBack = { navController.popBackStack() })
                             }
                         }
                     }
 
-                    if (showBottomBar) {
+                    AnimatedVisibility(
+                        visible = showBottomBar,
+                        enter = slideInVertically(subEnterSpring) { it } + fadeIn(tween(200)),
+                        exit = slideOutVertically(subEnterSpring) { it } + fadeOut(tween(150))
+                    ) {
                         ExpressiveNavBar(activeTab) { idx -> switchTab(Routes.topLevel[idx]) }
                     }
                 }
@@ -355,7 +422,7 @@ fun ExpressiveNavBar(tab: Int, onSelect: (Int) -> Unit) {
                 val slot = maxWidth / tabs.size
                 val pillX by animateDpAsState(
                     targetValue = slot * tab,
-                    animationSpec = ExpressiveMotion.defaultSpatial(),
+                    animationSpec = spring(dampingRatio = 0.78f, stiffness = 420f),
                     label = "navPillX"
                 )
                 Box(
@@ -368,18 +435,24 @@ fun ExpressiveNavBar(tab: Int, onSelect: (Int) -> Unit) {
                         .clip(CircleShape)
                         .background(cs.secondaryContainer)
                 )
+                val view = LocalView.current
                 Row(Modifier.fillMaxSize()) {
                     tabs.forEachIndexed { idx, spec ->
                         val selected = idx == tab
                         val tint by animateColorAsState(
                             targetValue = if (selected) cs.onSecondaryContainer else cs.onSurfaceVariant,
-                            animationSpec = ExpressiveMotion.fastEffects(),
+                            animationSpec = tween(durationMillis = 240, easing = FastOutSlowInEasing),
                             label = "navTint$idx"
                         )
                         val iconScale by animateFloatAsState(
-                            targetValue = if (selected) 1.08f else 1f,
-                            animationSpec = ExpressiveMotion.fastSpatial(),
+                            targetValue = if (selected) 1.10f else 1f,
+                            animationSpec = spring(dampingRatio = 0.65f, stiffness = 480f),
                             label = "navScale$idx"
+                        )
+                        val iconLift by animateDpAsState(
+                            targetValue = if (selected) (-1).dp else 0.dp,
+                            animationSpec = spring(dampingRatio = 0.72f, stiffness = 480f),
+                            label = "navLift$idx"
                         )
                         val interaction = remember { MutableInteractionSource() }
                         Column(
@@ -391,7 +464,12 @@ fun ExpressiveNavBar(tab: Int, onSelect: (Int) -> Unit) {
                                 .clickable(
                                     interactionSource = interaction,
                                     indication = ripple(bounded = true, color = cs.onSecondaryContainer)
-                                ) { onSelect(idx) },
+                                ) {
+                                    if (!selected) {
+                                        view.performHapticFeedback(HapticFeedbackConstants.CONTEXT_CLICK)
+                                        onSelect(idx)
+                                    }
+                                },
                             horizontalAlignment = Alignment.CenterHorizontally,
                             verticalArrangement = Arrangement.Center
                         ) {
@@ -400,6 +478,7 @@ fun ExpressiveNavBar(tab: Int, onSelect: (Int) -> Unit) {
                                 contentDescription = spec.label,
                                 tint = tint,
                                 modifier = Modifier
+                                    .offset(y = iconLift)
                                     .size(22.dp)
                                     .graphicsLayer {
                                         scaleX = iconScale

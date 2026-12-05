@@ -28,7 +28,8 @@ data class NetworkRecoveryResult(
     val reboundInterface: Boolean,
     val closedConnections: Boolean,
     val flushedDns: Boolean,
-    val probedGroups: Int
+    val probedGroups: Int,
+    val alreadyHandled: Boolean = false
 )
 
 /**
@@ -118,9 +119,28 @@ object NetworkRecovery {
         probeTimeoutMs: Int = 2000
     ): NetworkRecoveryResult = coroutineScope {
         val t0 = System.nanoTime()
+        // If root-side ctl.sh netwatch already rebound Mihomo to this exact uplink while the app
+        // was backgrounded/frozen, skip duplicate connection drops and stale in-app banners.
+        val physical = isPhysicalUplink(interfaceName)
+        if (physical) {
+            val liveIface = api.configs()?.optString("interface-name").orEmpty()
+            if (liveIface == interfaceName) {
+                val elapsedMs = ((System.nanoTime() - t0) / 1_000_000L).coerceAtLeast(1L)
+                return@coroutineScope NetworkRecoveryResult(
+                    transportLabel = transportLabel,
+                    interfaceName = interfaceName,
+                    elapsedMs = elapsedMs,
+                    reboundInterface = false,
+                    closedConnections = false,
+                    flushedDns = false,
+                    probedGroups = 0,
+                    alreadyHandled = true
+                )
+            }
+        }
         // Android Netd flips ip rule 31000 without always waking sing-tun's netlink monitor
         // (which can stall on the dead interface for 30s). Rebind Mihomo's outbound interface first.
-        val rebound = if (isPhysicalUplink(interfaceName)) {
+        val rebound = if (physical) {
             api.setInterfaceName(interfaceName)
         } else {
             false
