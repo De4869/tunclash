@@ -19,12 +19,39 @@ is_running() {
 }
 
 cleanup_rules() {
+  # sing-tun allocates a whole block of rules from iproute2-rule-index (default 9000
+  # upwards, both families). A crash or force-kill can leave part of that block behind,
+  # which then poisons the next start's uplink detection. Drop every rule that still
+  # points at our table instead of only the three prefs older builds used.
+  guard=0
+  while [ $guard -lt 80 ]; do
+    guard=$((guard+1))
+    pref=$(ip rule show 2>/dev/null | sed -n 's/^\([0-9][0-9]*\):.*lookup 2022.*/\1/p' | head -n 1)
+    [ -n "$pref" ] || break
+    ip rule del pref "$pref" 2>/dev/null || break
+  done
   while ip rule del pref 9000 2>/dev/null; do :; done
   while ip rule del pref 9001 2>/dev/null; do :; done
   while ip rule del pref 9010 2>/dev/null; do :; done
   ip route flush table 2022 2>/dev/null
   ip link set mihomo0 down 2>/dev/null
   ip link del mihomo0 2>/dev/null
+  return 0
+}
+
+# Warn (in the core log) when another TUN/VPN device is around: root TUN proxies
+# fight over the same policy routing and the symptom is "开启代理就断网".
+preflight_conflicts() {
+  for dev in $(ip -o link show 2>/dev/null | sed -n 's/^[0-9]*: \([^:@]*\).*/\1/p'); do
+    case "$dev" in
+      mihomo0|tunl0|ip6tnl0|ip6_vti0|lo|dummy*|rmnet*|wlan*|eth*|usb*|rndis*|p2p*|swlan*|v4-*) ;;
+      tun*|utun*|wg*|sing*) echo "level=warning msg=\"[preflight] detected foreign TUN device $dev; multiple transparent proxies may conflict\"" >> "$LOGF" ;;
+    esac
+  done
+  vpn_rules=$(ip rule show 2>/dev/null | grep -c 'fwmark 0x0/0x20000 uidrange')
+  if [ "${vpn_rules:-0}" -gt 0 ]; then
+    echo "level=warning msg=\"[preflight] $vpn_rules VPN-like ip rule(s) present; mihomo interface auto-detect may misread them\"" >> "$LOGF"
+  fi
   return 0
 }
 
@@ -169,8 +196,21 @@ netwatch_loop() {
   sleep 2
   prev_if="$(default_uplink_iface)"
   prev_ip="$(iface_ipv4 "$prev_if")"
+  tick=0
   while is_running; do
     sleep 1
+    # Keep core.log bounded: it is appended by mihomo for every connection, so a long
+    # uptime at info level would otherwise grow without limit (≈5MB/day observed).
+    tick=$((tick+1))
+    if [ $((tick % 60)) -eq 0 ]; then
+      log_size=$(wc -c < "$LOGF" 2>/dev/null | tr -d ' ')
+      case "$log_size" in ''|*[!0-9]*) log_size=0 ;; esac
+      if [ "$log_size" -gt 10485760 ]; then
+        cp -f "$LOGF" "$LOGF.old" 2>/dev/null
+        : > "$LOGF"
+        echo "level=info msg=\"[log] rotated core.log at $log_size bytes\"" >> "$LOGF"
+      fi
+    fi
     cur_if="$(default_uplink_iface)"
     cur_ip="$(iface_ipv4 "$cur_if")"
     if [ -n "$cur_if" ] && { [ "$cur_if" != "$prev_if" ] || [ "$cur_ip" != "$prev_ip" ]; }; then
@@ -222,6 +262,7 @@ start() {
   cleanup_rules
   mkdir -p $DIR/run $DIR/logs $DIR/data
   if [ -f "$LOGF" ]; then mv -f "$LOGF" "$LOGF.old"; fi
+  preflight_conflicts
   cd $DIR/data || return 1
   nohup $BIN -d $DIR/data -f $CFG >> $LOGF 2>&1 &
   echo $! > $PIDF

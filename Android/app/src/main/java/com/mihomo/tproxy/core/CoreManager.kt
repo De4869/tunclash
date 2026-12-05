@@ -18,6 +18,14 @@ class CoreManager(private val ctx: Context) {
         const val LOG = "$DIR/logs/core.log"
         const val CTL = "$DIR/ctl.sh"
 
+        /**
+         * One-step rollback slot kept around a core update in case the new build won't start.
+         * It is gzip-compressed (61MB binary ≈ 13MB) and overwritten on every update, so the
+         * on-disk cost is bounded no matter how many times the user updates.
+         */
+        const val BIN_PREV = "$DIR/bin/mihomo.prev.gz"
+        const val VERSION_PREV = "$DIR/.version.prev"
+
         /** Last resort only: the real number is read from the binary or assets/core.version. */
         const val BUNDLED_FALLBACK = "1.19.32"
 
@@ -98,10 +106,48 @@ class CoreManager(private val ctx: Context) {
             GZIPInputStream(gz.inputStream()).use { it.readBytes() }
         }.getOrNull() ?: return false
         if (raw.size < 1_000_000) return false
+        // Keep the currently working binary so updateCore() can roll back when the new one won't start.
+        if (binaryExists()) backupInstalledCore()
         if (!pushBytes(BIN, raw, 0b111101101)) return false
         val real = binaryVersion() ?: version.removePrefix("v")
         RootShell.exec("printf '%s' '" + real + "' > " + DIR + "/.version")
         return true
+    }
+
+    /**
+     * Copies the currently installed binary into the single rollback slot (gzip-compressed).
+     * The slot always holds exactly one previous version, so repeated updates cannot pile up.
+     */
+    fun backupInstalledCore(): Boolean {
+        if (!binaryExists()) return false
+        // Refuse to spend the last free space on a rollback copy that may not fit.
+        val freeKb = RootShell.exec("df -k $DIR 2>/dev/null | tail -n 1 | awk '{print \$4}'", 8)
+            .out.trim().toLongOrNull() ?: -1L
+        if (freeKb in 1..102400L) return false
+        val r = RootShell.exec(
+            "gzip -c $BIN > $BIN_PREV.tmp && mv -f $BIN_PREV.tmp $BIN_PREV && " +
+                "(cp -f $DIR/.version $VERSION_PREV 2>/dev/null || true) && echo ok",
+            90
+        )
+        return r.ok && r.out.contains("ok")
+    }
+
+    fun hasBackup(): Boolean = RootShell.exec("test -s $BIN_PREV && echo yes", 8).out.contains("yes")
+
+    /** Restores the previous binary; returns true when the slot was applied. */
+    fun restoreBackup(): Boolean {
+        if (!hasBackup()) return false
+        val r = RootShell.exec(
+            "gunzip -c $BIN_PREV > $BIN.tmp && chmod 755 $BIN.tmp && mv -f $BIN.tmp $BIN && " +
+                "(cp -f $VERSION_PREV $DIR/.version 2>/dev/null || true) && echo ok",
+            90
+        )
+        return r.ok && r.out.contains("ok")
+    }
+
+    /** Drops the rollback slot once the new core has proven it can start. */
+    fun clearBackup() {
+        RootShell.exec("rm -f $BIN_PREV $VERSION_PREV $DIR/bin/mihomo.prev", 8)
     }
 
     /** Runs "mihomo -t" so a broken subscription can never take the running core down. */
