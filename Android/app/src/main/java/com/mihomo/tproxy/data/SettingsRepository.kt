@@ -198,6 +198,7 @@ class SettingsRepository(
                 adUpdateHours = j.optInt("adUpdateHours", 24),
                 mergeFilter = j.optString("mergeFilter", ""),
                 skipTlsVerify = j.optBoolean("skipTlsVerify", false),
+                notifyNetworkSwitch = j.optBoolean("notifyNetworkSwitch", true),
                 adSources = j.optJSONArray("adSources")?.let { a ->
                     (0 until a.length()).mapNotNull { i ->
                         val o = a.optJSONObject(i) ?: return@mapNotNull null
@@ -235,6 +236,7 @@ class SettingsRepository(
             j.put("adUpdateHours", v.adUpdateHours)
             j.put("mergeFilter", v.mergeFilter)
             j.put("skipTlsVerify", v.skipTlsVerify)
+            j.put("notifyNetworkSwitch", v.notifyNetworkSwitch)
             j.put("adSources", JSONArray().apply {
                 v.adSources.forEach { s ->
                     put(JSONObject().apply {

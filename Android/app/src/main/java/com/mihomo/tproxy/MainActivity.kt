@@ -1,11 +1,15 @@
 package com.mihomo.tproxy
 
+import android.Manifest
+import android.os.Build
 import android.os.Bundle
 import android.view.HapticFeedbackConstants
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
+import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.FastOutLinearInEasing
@@ -177,7 +181,27 @@ fun AppRoot(factory: AppViewModelFactory, initialScreen: String = "") {
 
         var showAdd by remember { mutableStateOf(false) }
         var firstRunHandled by rememberSaveable { mutableStateOf(false) }
+        var notifPrompted by rememberSaveable { mutableStateOf(false) }
         val snackbar = remember { SnackbarHostState() }
+
+        val ctx = LocalContext.current
+        val notifPermLauncher = rememberLauncherForActivityResult(
+            ActivityResultContracts.RequestPermission()
+        ) { granted ->
+            if (granted) HandoffNotifier.ensureChannel(ctx)
+        }
+
+        LaunchedEffect(coreState.ready, settings.notifyNetworkSwitch) {
+            if (coreState.ready && settings.notifyNetworkSwitch && !notifPrompted &&
+                Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                !HandoffNotifier.hasPermission(ctx)
+            ) {
+                notifPrompted = true
+                notifPermLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+            } else if (HandoffNotifier.hasPermission(ctx)) {
+                HandoffNotifier.ensureChannel(ctx)
+            }
+        }
 
         fun switchTab(route: String) {
             navController.navigate(route) {

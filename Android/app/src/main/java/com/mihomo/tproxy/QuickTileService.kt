@@ -3,7 +3,6 @@ package com.mihomo.tproxy
 import android.os.Build
 import android.service.quicksettings.Tile
 import android.service.quicksettings.TileService
-import com.mihomo.tproxy.core.CoreManager
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -12,8 +11,8 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 /**
- * Quick Settings tile: one tap to start / stop the proxy without opening the app.
- * Shares the application's [AppContainer] so pause state and DataStore settings stay consistent.
+ * Quick Settings tile: one tap to start, pause, or resume transparent proxying without opening the app.
+ * Uses the zero-su loopback HTTP probe first so pulling down Quick Settings responds immediately.
  */
 class QuickTileService : TileService() {
 
@@ -26,17 +25,8 @@ class QuickTileService : TileService() {
     override fun onClick() {
         scope.launch {
             val container = applicationContext.appContainer
-            val core = container.coreRepo.core
-            runCatching {
-                if (core.status()) {
-                    container.settingsRepo.setPaused(false)
-                    core.stop()
-                } else {
-                    container.settingsRepo.setPaused(false)
-                    core.start()
-                }
-            }
-            delay(800)
+            container.coreRepo.toggleProxy()
+            delay(700)
             refreshTile()
         }
     }
@@ -44,7 +34,9 @@ class QuickTileService : TileService() {
     private fun refreshTile() {
         scope.launch {
             val container = applicationContext.appContainer
-            val running = runCatching { CoreManager(applicationContext).status() }.getOrDefault(false)
+            val running = runCatching {
+                container.coreRepo.api.version() != null || container.coreRepo.core.status()
+            }.getOrDefault(false)
             val paused = running && container.settingsRepo.paused.value
             withContext(Dispatchers.Main) {
                 qsTile?.let { tile ->

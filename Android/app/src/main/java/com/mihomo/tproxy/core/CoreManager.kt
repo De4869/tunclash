@@ -144,6 +144,15 @@ class CoreManager(private val ctx: Context) {
 
     fun clearLog() { RootShell.exec(": > $LOG") }
 
+    /** Syncs the background handoff notification toggle with root-side `ctl.sh netwatch`. */
+    fun syncNotifyFlag(enabled: Boolean) {
+        if (enabled) {
+            RootShell.exec("rm -f $DIR/no_net_notify", 8)
+        } else {
+            RootShell.exec("touch $DIR/no_net_notify", 8)
+        }
+    }
+
     fun setBootStart(enabled: Boolean, settings: ProxySettings): Boolean {
         if (!enabled) {
             RootShell.exec("rm -f $BOOT_SCRIPT " + DIR + "/auto_start")

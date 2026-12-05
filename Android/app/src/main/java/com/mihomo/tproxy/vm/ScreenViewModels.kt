@@ -184,6 +184,7 @@ class SettingsViewModel(
 
     fun applySettings(s: ProxySettings) = coreRepo.applySettings(s)
     fun setBootStart(enabled: Boolean) = coreRepo.setBootStart(enabled)
+    fun setNotifyNetworkSwitch(enabled: Boolean) = coreRepo.setNotifyNetworkSwitch(enabled)
     fun checkCoreUpdate() = coreRepo.checkCoreUpdate()
     fun updateCore() = coreRepo.updateCore()
     fun checkAppUpdate() = coreRepo.checkAppUpdate()

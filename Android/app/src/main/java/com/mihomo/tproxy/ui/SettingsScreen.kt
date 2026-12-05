@@ -1,6 +1,9 @@
 package com.mihomo.tproxy.ui
 
+import android.Manifest
 import android.os.Build
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.foundation.background
@@ -28,6 +31,7 @@ import androidx.compose.material.icons.rounded.Hub
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.Layers
 import androidx.compose.material.icons.rounded.Memory
+import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material.icons.rounded.PowerSettingsNew
 import androidx.compose.material.icons.rounded.RestartAlt
@@ -56,10 +60,12 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.mihomo.tproxy.BuildConfig
+import com.mihomo.tproxy.HandoffNotifier
 import com.mihomo.tproxy.vm.SettingsViewModel
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -81,6 +87,14 @@ fun SettingsScreen(
     var showAppUpdate by remember { mutableStateOf(false) }
     var showIpv6Warning by remember { mutableStateOf(false) }
     var showTlsWarning by remember { mutableStateOf(false) }
+    val ctx = LocalContext.current
+    var hasNotifPerm by remember { mutableStateOf(HandoffNotifier.hasPermission(ctx)) }
+    val notifPermLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        hasNotifPerm = granted || HandoffNotifier.hasPermission(ctx)
+        if (hasNotifPerm) HandoffNotifier.ensureChannel(ctx)
+    }
     val uriHandler = LocalUriHandler.current
     val cs = MaterialTheme.colorScheme
     val status = LocalStatusColors.current
@@ -257,6 +271,30 @@ fun SettingsScreen(
                 subtitle = s.mtu.toString(),
                 position = ExpressiveItemPosition.MIDDLE,
                 onClick = { dialog = "mtu" }
+            )
+            ExpressiveListItem(
+                title = "后台切网提醒",
+                subtitle = when {
+                    !s.notifyNetworkSwitch -> "仅在应用前台展示悬浮提示"
+                    hasNotifPerm -> "后台切换 Wi-Fi / 5G 自动弹出 4 秒轻提示"
+                    else -> "未授予系统通知权限 · 点击此处授权"
+                },
+                leadingIcon = Icons.Rounded.NotificationsActive,
+                position = ExpressiveItemPosition.MIDDLE,
+                onClick = if (s.notifyNetworkSwitch && !hasNotifPerm && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    { notifPermLauncher.launch(Manifest.permission.POST_NOTIFICATIONS) }
+                } else null,
+                trailing = {
+                    ExpressiveSwitch(
+                        checked = s.notifyNetworkSwitch,
+                        onCheckedChange = { on ->
+                            vm.setNotifyNetworkSwitch(on)
+                            if (on && !hasNotifPerm && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                                notifPermLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                            }
+                        }
+                    )
+                }
             )
             ExpressiveListItem(
                 title = "跳过订阅证书校验",

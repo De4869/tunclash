@@ -46,6 +46,7 @@ data class ProxySettings(
     val adUpdateHours: Int = 24,   // 在线规则自动更新间隔（小时）
     val mergeFilter: String = "",  // 聚合时排除包含这些关键词的节点，逗号分隔
     val skipTlsVerify: Boolean = false, // 订阅/规则下载跳过 TLS 证书校验（自签名、内网）
+    val notifyNetworkSwitch: Boolean = true, // 后台切换 Wi-Fi / 蜂窝网络时展示 4 秒自动消失通知
     val bootStart: Boolean = false,
     val secret: String = "mihomo-tproxy"
 )

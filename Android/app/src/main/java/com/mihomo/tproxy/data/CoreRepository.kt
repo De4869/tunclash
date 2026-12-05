@@ -2,6 +2,7 @@ package com.mihomo.tproxy.data
 
 import android.app.Application
 import com.mihomo.tproxy.BuildConfig
+import com.mihomo.tproxy.HandoffNotifier
 import com.mihomo.tproxy.core.ConfigComposer
 import com.mihomo.tproxy.core.CoreManager
 import com.mihomo.tproxy.core.CoreUpdater
@@ -186,6 +187,7 @@ class CoreRepository(
         _coreState.update { it.copy(rootOk = root, ready = true) }
         if (!root) return
         if (!ensureInstalled()) return
+        core.syncNotifyFlag(settingsRepo.settings.value.notifyNetworkSwitch)
         refreshStatus()
         if (isForeground) {
             startStreams()
@@ -257,15 +259,26 @@ class CoreRepository(
         val res = NetworkRecovery.recover(api, transportLabel, interfaceName)
         refreshProxies()
         refreshConnections()
-        // Only show the floating in-app pill for live foreground handoffs we actually performed
-        // (suppress stale queued callbacks delivered after HyperOS unfreezes the process).
-        if (res.alreadyHandled || !isForeground) return
+        // If root-side ctl.sh netwatch already rebound & notified while frozen, avoid duplicates.
+        if (res.alreadyHandled) return
         val msg = formatNetworkSwitchBanner(transportLabel, res.elapsedMs)
-        _coreState.update { it.copy(lastNetworkEvent = msg) }
-        networkBannerJob?.cancel()
-        networkBannerJob = scope.launch {
-            delay(3500L)
-            _coreState.update { if (it.lastNetworkEvent == msg) it.copy(lastNetworkEvent = "") else it }
+        if (isForeground) {
+            _coreState.update { it.copy(lastNetworkEvent = msg) }
+            networkBannerJob?.cancel()
+            networkBannerJob = scope.launch {
+                delay(3500L)
+                _coreState.update { if (it.lastNetworkEvent == msg) it.copy(lastNetworkEvent = "") else it }
+            }
+        } else if (settingsRepo.settings.value.notifyNetworkSwitch) {
+            HandoffNotifier.show(app, msg)
+        }
+    }
+
+    fun setNotifyNetworkSwitch(enabled: Boolean) {
+        scope.launch {
+            settingsRepo.updateSettings(settingsRepo.settings.value.copy(notifyNetworkSwitch = enabled))
+            core.syncNotifyFlag(enabled)
+            emitMessage(if (enabled) "已开启后台切网提醒" else "已关闭后台切网提醒")
         }
     }
 
@@ -948,8 +961,9 @@ class CoreRepository(
                             runCatching {
                                 val o = JSONObject(line)
                                 val payload = o.optString("payload")
+                                val level = o.optString("type", "info").lowercase(Locale.US)
                                 if (payload.isNotBlank()) {
-                                    val entry = timeFmt.format(Date()) + "  " + payload
+                                    val entry = "${timeFmt.format(Date())}|$level|$payload"
                                     synchronized(logBufferLock) {
                                         if (logRingBuffer.size >= 400) logRingBuffer.removeFirst()
                                         logRingBuffer.addLast(entry)

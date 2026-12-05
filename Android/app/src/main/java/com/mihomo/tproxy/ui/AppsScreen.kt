@@ -3,8 +3,13 @@ package com.mihomo.tproxy.ui
 import android.content.Context
 import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.view.HapticFeedbackConstants
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -30,6 +35,7 @@ import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material3.Button
 import androidx.compose.material3.FilledTonalIconButton
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -42,13 +48,17 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -70,11 +80,23 @@ private fun loadApps(ctx: Context): List<AppEntry> = runCatching {
         .toList()
 }.getOrDefault(emptyList())
 
+private fun loadAppIconBitmap(ctx: Context, pkg: String, sizePx: Int = 96): ImageBitmap? = runCatching {
+    val d = ctx.packageManager.getApplicationIcon(pkg)
+    val bmp = Bitmap.createBitmap(sizePx, sizePx, Bitmap.Config.ARGB_8888)
+    val canvas = Canvas(bmp)
+    d.setBounds(0, 0, sizePx, sizePx)
+    d.draw(canvas)
+    bmp.asImageBitmap()
+}.getOrNull()
+
 @Composable
 fun AppsScreen(vm: SettingsViewModel, onBack: () -> Unit) {
     val ctx = LocalContext.current
+    val view = LocalView.current
     var apps by remember { mutableStateOf<List<AppEntry>?>(null) }
     var query by remember { mutableStateOf("") }
+    var hideSystem by remember { mutableStateOf(true) }
+    var onlySelected by remember { mutableStateOf(false) }
     val s by vm.settings.collectAsStateWithLifecycle()
     var selected by remember(s.perAppPackages) { mutableStateOf(s.perAppPackages) }
     val cs = MaterialTheme.colorScheme
@@ -82,16 +104,20 @@ fun AppsScreen(vm: SettingsViewModel, onBack: () -> Unit) {
     LaunchedEffect(Unit) { apps = withContext(Dispatchers.IO) { loadApps(ctx) } }
 
     fun saveAndExit() {
-        vm.applySettings(s.copy(perAppPackages = selected))
+        if (selected != s.perAppPackages) {
+            vm.applySettings(s.copy(perAppPackages = selected))
+        }
         onBack()
     }
+
+    BackHandler { saveAndExit() }
 
     Column(
         modifier = Modifier
             .fillMaxWidth()
             .padding(horizontal = 20.dp)
     ) {
-        Spacer(Modifier.height(12.dp))
+        Spacer(Modifier.height(10.dp))
         Row(verticalAlignment = Alignment.CenterVertically) {
             FilledTonalIconButton(onClick = { saveAndExit() }) {
                 Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "返回")
@@ -114,7 +140,7 @@ fun AppsScreen(vm: SettingsViewModel, onBack: () -> Unit) {
             }
         }
 
-        Spacer(Modifier.height(12.dp))
+        Spacer(Modifier.height(10.dp))
 
         TextField(
             value = query,
@@ -139,7 +165,24 @@ fun AppsScreen(vm: SettingsViewModel, onBack: () -> Unit) {
             modifier = Modifier.fillMaxWidth()
         )
 
-        Spacer(Modifier.height(10.dp))
+        Spacer(Modifier.height(8.dp))
+
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            FilterChip(
+                selected = hideSystem,
+                onClick = { hideSystem = !hideSystem },
+                label = { Text("隐藏系统应用") },
+                shape = CircleShape
+            )
+            FilterChip(
+                selected = onlySelected,
+                onClick = { onlySelected = !onlySelected },
+                label = { Text("仅看已选 (${selected.size})") },
+                shape = CircleShape
+            )
+        }
+
+        Spacer(Modifier.height(6.dp))
 
         val list = apps
         if (list == null) {
@@ -152,9 +195,13 @@ fun AppsScreen(vm: SettingsViewModel, onBack: () -> Unit) {
                 ExpressiveLoadingIndicator(modifier = Modifier.size(36.dp), color = cs.primary)
             }
         } else {
-            val filtered = remember(list, query, selected) {
-                list.filter { query.isBlank() || it.label.contains(query, true) || it.pkg.contains(query, true) }
+            val filtered = remember(list, query, selected, hideSystem, onlySelected) {
+                list.asSequence()
+                    .filter { !hideSystem || !it.system || selected.contains(it.pkg) }
+                    .filter { !onlySelected || selected.contains(it.pkg) }
+                    .filter { query.isBlank() || it.label.contains(query, true) || it.pkg.contains(query, true) }
                     .sortedByDescending { selected.contains(it.pkg) }
+                    .toList()
             }
             LazyColumn(
                 verticalArrangement = Arrangement.spacedBy(6.dp),
@@ -177,6 +224,9 @@ fun AppsScreen(vm: SettingsViewModel, onBack: () -> Unit) {
                         animationSpec = ExpressiveMotion.fastEffects(),
                         label = "appFg"
                     )
+                    val iconBitmap by produceState<ImageBitmap?>(initialValue = null, key1 = app.pkg) {
+                        value = withContext(Dispatchers.IO) { loadAppIconBitmap(ctx, app.pkg) }
+                    }
                     val interaction = remember { MutableInteractionSource() }
                     Surface(
                         modifier = Modifier
@@ -192,23 +242,34 @@ fun AppsScreen(vm: SettingsViewModel, onBack: () -> Unit) {
                                     interactionSource = interaction,
                                     indication = ripple(color = fg)
                                 ) {
+                                    view.performHapticFeedback(HapticFeedbackConstants.CONTEXT_CLICK)
                                     selected = if (checked) selected - app.pkg else selected + app.pkg
                                 }
-                                .padding(horizontal = 14.dp, vertical = 11.dp),
+                                .padding(horizontal = 14.dp, vertical = 10.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(38.dp)
-                                    .clip(RoundedCornerShape(13.dp))
-                                    .background(if (checked) cs.primary else cs.surfaceContainerHigh),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Text(
-                                    text = app.label.take(1).uppercase(),
-                                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
-                                    color = if (checked) cs.onPrimary else cs.onSurfaceVariant
+                            if (iconBitmap != null) {
+                                Image(
+                                    bitmap = iconBitmap!!,
+                                    contentDescription = null,
+                                    modifier = Modifier
+                                        .size(38.dp)
+                                        .clip(RoundedCornerShape(12.dp))
                                 )
+                            } else {
+                                Box(
+                                    modifier = Modifier
+                                        .size(38.dp)
+                                        .clip(RoundedCornerShape(12.dp))
+                                        .background(if (checked) cs.primary else cs.surfaceContainerHigh),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Text(
+                                        text = app.label.take(1).uppercase(),
+                                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                                        color = if (checked) cs.onPrimary else cs.onSurfaceVariant
+                                    )
+                                }
                             }
                             Spacer(Modifier.width(12.dp))
                             Column(Modifier.weight(1f)) {

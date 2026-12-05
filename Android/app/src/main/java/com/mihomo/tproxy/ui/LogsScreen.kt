@@ -225,6 +225,18 @@ fun LogsScreen(vm: LogsViewModel, onBack: () -> Unit) {
 private data class ParsedLog(val time: String, val level: String, val message: String)
 
 private fun parseLog(raw: String): ParsedLog {
+    // 1. Live /logs stream format: "HH:mm:ss|level|payload"
+    val firstSep = raw.indexOf('|')
+    if (firstSep == 8) {
+        val secondSep = raw.indexOf('|', firstSep + 1)
+        if (secondSep > firstSep) {
+            val time = raw.substring(0, firstSep)
+            val level = raw.substring(firstSep + 1, secondSep).lowercase()
+            val message = raw.substring(secondSep + 1)
+            return ParsedLog(time, level, message.ifBlank { raw })
+        }
+    }
+    // 2. Fallback for file logs: time="..." level=... msg="..."
     val time = raw.substringAfter("time=\"", "").substringBefore('"')
         .substringAfter('T').take(8)
     val level = Regex("level=([a-zA-Z]+)").find(raw)?.groupValues?.get(1)?.lowercase().orEmpty()
