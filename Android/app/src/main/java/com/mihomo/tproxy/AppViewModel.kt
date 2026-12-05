@@ -77,6 +77,9 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     private val store = Store(app)
     private val core = CoreManager(app)
+
+    /** Core version that ships inside this APK; shown before the engine is running. */
+    val bundledCoreVersion: String get() = core.bundledVersion()
     private val api = MihomoApi(store.secret)
 
     private val _state = MutableStateFlow(UiState(settings = store.settings))
@@ -237,7 +240,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 toast("检查失败：无法访问 GitHub（可先开启代理再试）")
                 return@launch
             }
-            val current = core.installedVersion().ifBlank { CoreManager.VERSION_TAG }
+            val current = core.installedVersion().ifBlank { core.bundledVersion() }
             if (CoreUpdater.isNewer(rel.version, current)) {
                 _state.update { it.copy(updateVersion = rel.version, updateUrl = rel.url) }
                 toast("发现新内核 " + rel.version)

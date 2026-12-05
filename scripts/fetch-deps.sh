@@ -17,6 +17,11 @@ gunzip -c "$TMP/mihomo.gz" > "$ROOT/module/bin/mihomo"
 chmod +x "$ROOT/module/bin/mihomo"
 cp "$TMP/mihomo.gz" "$ROOT/Android/app/src/main/assets/mihomo.gz"
 
+# Single source of truth for the bundled core version: the app reads
+# assets/core.version, the module installer reads module/core.version.
+printf '%s\n' "${VERSION#v}" > "$ROOT/Android/app/src/main/assets/core.version"
+printf '%s\n' "${VERSION#v}" > "$ROOT/module/core.version"
+
 echo "==> geo databases"
 for f in geoip.metadb geosite.dat; do
   curl -fL --retry 3 -o "$ROOT/module/geo/$f" \

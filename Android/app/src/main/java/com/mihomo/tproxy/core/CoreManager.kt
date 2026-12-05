@@ -17,8 +17,13 @@ class CoreManager(private val ctx: Context) {
         const val CONFIG = "$DIR/data/config.yaml"
         const val LOG = "$DIR/logs/core.log"
         const val CTL = "$DIR/ctl.sh"
-        const val VERSION_TAG = "1.19.14"
+
+        /** Last resort only: the real number is read from the binary or assets/core.version. */
+        const val BUNDLED_FALLBACK = "1.19.32"
+
         const val BOOT_SCRIPT = "/data/adb/service.d/99-mihomo-tproxy.sh"
+
+        private val VERSION_RE = Regex("""v?(\d+\.\d+\.\d+)""")
     }
 
     private val stage: File by lazy {
@@ -35,15 +40,28 @@ class CoreManager(private val ctx: Context) {
         return r.out.trim()
     }
 
+    /**
+     * Version of the core that shipped inside this APK. fetch-deps.sh writes
+     * assets/core.version from the release it downloaded, so the app never has
+     * to guess (or hardcode) which binary it is carrying.
+     */
+    fun bundledVersion(): String = runCatching {
+        ctx.assets.open("core.version").bufferedReader().use { it.readText() }.trim().removePrefix("v")
+    }.getOrDefault("").ifBlank { BUNDLED_FALLBACK }
+
+    /** Version the installed binary reports; null when it cannot be executed. */
+    fun binaryVersion(): String? {
+        val out = RootShell.exec(BIN + " -v 2>/dev/null", 12).out
+        return VERSION_RE.find(out)?.groupValues?.get(1)
+    }
+
     fun installCore(onStep: (String) -> Unit): Result<String> {
         if (!RootShell.hasRoot()) return Result.failure(Exception("未获得 Root 权限"))
         onStep("准备目录")
         if (!ensureDirs()) return Result.failure(Exception("无法创建运行时目录"))
-        if (installedVersion() != VERSION_TAG) {
+        if (!binaryExists()) {
             onStep("写入 mihomo 内核 (arm64)")
-            val ok = pushAssetGz("mihomo.gz", "$DIR/bin/mihomo", 0b111101101) // 0755
-            if (!ok) return Result.failure(Exception("内核安装失败"))
-            RootShell.exec("echo '" + VERSION_TAG + "' > $DIR/.version")
+            if (!pushAssetGz("mihomo", "$DIR/bin/mihomo", 0b111101101)) return Result.failure(Exception("内核安装失败"))
         }
         onStep("写入 geo 数据库")
         pushAssetRaw("geoip.metadb", "$DIR/data/geoip.metadb", 0b110100100)
@@ -52,18 +70,21 @@ class CoreManager(private val ctx: Context) {
         val ctl = ctx.assets.open("ctl.sh").readBytes()
         pushBytes("$DIR/ctl.sh", ctl, 0b111101101)
         if (!File(LOG).exists()) RootShell.exec("touch $LOG")
+        val version = binaryVersion() ?: bundledVersion()
+        RootShell.exec("printf '%s' '" + version + "' > $DIR/.version")
         onStep("完成")
-        return Result.success("内核 " + VERSION_TAG + " 就绪")
+        return Result.success("内核 " + version + " 就绪")
     }
 
     /** Replaces the core binary from a downloaded .gz asset. */
     fun installBinaryGz(gz: ByteArray, version: String): Boolean {
         val raw = runCatching {
-            java.util.zip.GZIPInputStream(gz.inputStream()).use { it.readBytes() }
+            GZIPInputStream(gz.inputStream()).use { it.readBytes() }
         }.getOrNull() ?: return false
         if (raw.size < 1_000_000) return false
         if (!pushBytes(BIN, raw, 0b111101101)) return false
-        RootShell.exec("echo '" + version.removePrefix("v") + "' > " + DIR + "/.version")
+        val real = binaryVersion() ?: version.removePrefix("v")
+        RootShell.exec("printf '%s' '" + real + "' > " + DIR + "/.version")
         return true
     }
 
@@ -120,12 +141,22 @@ class CoreManager(private val ctx: Context) {
 
     // ---------- privileged file push ----------
 
-    private fun pushAssetGz(asset: String, dest: String, mode: Int): Boolean {
+    /**
+     * aapt decompresses assets whose name ends with .gz and drops the suffix at
+     * package time, so the shipped APK contains "mihomo" even though the build
+     * put "mihomo.gz" in src/main/assets. Try the gz spelling first and fall
+     * back to the raw one instead of depending on aapt's behaviour.
+     */
+    private fun pushAssetGz(name: String, dest: String, mode: Int): Boolean {
         val tmp = File(stage, "core.tmp")
         return runCatching {
-            ctx.assets.open(asset).use { input ->
-                GZIPInputStream(input).use { gz -> tmp.outputStream().use { gz.copyTo(it) } }
+            val gz = runCatching { ctx.assets.open("$name.gz") }.getOrNull()
+            if (gz != null) {
+                GZIPInputStream(gz).use { input -> tmp.outputStream().use { input.copyTo(it) } }
+            } else {
+                ctx.assets.open(name).use { input -> tmp.outputStream().use { input.copyTo(it) } }
             }
+            if (tmp.length() < 1_000_000) return@runCatching false
             pushFile(tmp, dest, mode)
         }.getOrDefault(false)
     }

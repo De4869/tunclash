@@ -18,8 +18,10 @@ Android/app/build/
 # ---- large binaries (fetch with scripts/fetch-deps.sh) ----
 module/bin/
 module/geo/
+module/core.version
 Android/app/src/main/assets/mihomo.gz
 Android/app/src/main/assets/geoip.metadb
 Android/app/src/main/assets/geosite.dat
+Android/app/src/main/assets/core.version
 
 docs/screenshots/
