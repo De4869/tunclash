@@ -1,0 +1,117 @@
+package com.mihomo.tproxy
+
+import com.mihomo.tproxy.core.MihomoApi
+import com.mihomo.tproxy.core.NetworkRecovery
+import kotlinx.coroutines.runBlocking
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Test
+import java.io.BufferedReader
+import java.io.InputStreamReader
+import java.net.InetAddress
+import java.net.ServerSocket
+import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicBoolean
+
+class MihomoApiTest {
+
+    private lateinit var server: ServerSocket
+    private lateinit var api: MihomoApi
+    private val requests = CopyOnWriteArrayList<String>()
+    private val running = AtomicBoolean(true)
+    private val pool = Executors.newCachedThreadPool()
+
+    @Before
+    fun setUp() {
+        server = ServerSocket(0, 50, InetAddress.getByName("127.0.0.1"))
+        pool.execute {
+            while (running.get()) {
+                val sock = runCatching { server.accept() }.getOrNull() ?: break
+                pool.execute {
+                    sock.use { s ->
+                        val reader = BufferedReader(InputStreamReader(s.getInputStream()))
+                        val reqLine = reader.readLine() ?: return@use
+                        val parts = reqLine.split(" ")
+                        val method = parts.getOrElse(0) { "" }
+                        val rawTarget = parts.getOrElse(1) { "" }
+                        val path = rawTarget.substringBefore("?")
+                        var auth = ""
+                        while (true) {
+                            val h = reader.readLine() ?: break
+                            if (h.isEmpty()) break
+                            if (h.startsWith("Authorization:", ignoreCase = true)) {
+                                auth = h.substringAfter(":").trim()
+                            }
+                        }
+                        requests += "$method $path|$auth"
+                        val body = when {
+                            method == "GET" && path == "/proxies" -> """
+                                {
+                                  "proxies": {
+                                    "🚀 节点选择": {"type": "Selector", "all": ["♻️ 自动选择", "HK 01"], "now": "♻️ 自动选择"},
+                                    "♻️ 自动选择": {"type": "URLTest", "all": ["HK 01", "JP 01"], "now": "HK 01"},
+                                    "🔯 故障转移": {"type": "Fallback", "all": ["HK 01", "JP 01"], "now": "HK 01"},
+                                    "HK 01": {"type": "Shadowsocks"}
+                                  }
+                                }
+                            """.trimIndent()
+                            method == "GET" && path.startsWith("/group/") -> """{"HK 01": 42, "JP 01": 85}"""
+                            else -> ""
+                        }
+                        val bytes = body.toByteArray(Charsets.UTF_8)
+                        val status = if (bytes.isEmpty()) "204 No Content" else "200 OK"
+                        val head = buildString {
+                            append("HTTP/1.1 $status\r\n")
+                            if (bytes.isNotEmpty()) {
+                                append("Content-Type: application/json\r\n")
+                                append("Content-Length: ${bytes.size}\r\n")
+                            }
+                            append("Connection: close\r\n\r\n")
+                        }
+                        s.getOutputStream().apply {
+                            write(head.toByteArray(Charsets.US_ASCII))
+                            if (bytes.isNotEmpty()) write(bytes)
+                            flush()
+                        }
+                    }
+                }
+            }
+        }
+        api = MihomoApi(secret = "unit-secret", port = server.localPort)
+    }
+
+    @After
+    fun tearDown() {
+        running.set(false)
+        runCatching { server.close() }
+        pool.shutdownNow()
+    }
+
+    @Test
+    fun closeConnectionsAndFlushDnsUseExpectedMethodsAndAuth() {
+        assertTrue(api.closeAllConnections())
+        assertTrue(api.flushDnsCache())
+        assertEquals(
+            listOf(
+                "DELETE /connections|Bearer unit-secret",
+                "POST /cache/dns/flush|Bearer unit-secret"
+            ),
+            requests.toList()
+        )
+    }
+
+    @Test
+    fun networkRecoveryClosesConnectionsFlushesDnsAndProbesAutoGroups() = runBlocking {
+        val result = NetworkRecovery.recover(api, transportLabel = "Wi-Fi", probeTimeoutMs = 1000)
+        assertTrue(result.closedConnections)
+        assertTrue(result.flushedDns)
+        assertEquals(2, result.probedGroups)
+        assertEquals("Wi-Fi", result.transportLabel)
+        assertTrue(requests.any { it.startsWith("DELETE /connections") })
+        assertTrue(requests.any { it.startsWith("POST /cache/dns/flush") })
+        assertEquals(2, requests.count { it.startsWith("GET /group/") })
+    }
+}

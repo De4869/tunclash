@@ -67,14 +67,27 @@ class CoreManager(private val ctx: Context) {
         pushAssetRaw("geoip.metadb", "$DIR/data/geoip.metadb", 0b110100100)
         pushAssetRaw("geosite.dat", "$DIR/data/geosite.dat", 0b110100100)
         onStep("写入控制脚本")
-        val ctl = ctx.assets.open("ctl.sh").readBytes()
-        pushBytes("$DIR/ctl.sh", ctl, 0b111101101)
+        syncControlScript()
         if (!File(LOG).exists()) RootShell.exec("touch $LOG")
         val version = binaryVersion() ?: bundledVersion()
         RootShell.exec("printf '%s' '" + version + "' > $DIR/.version")
         onStep("完成")
         return Result.success("内核 " + version + " 就绪")
     }
+
+    /**
+     * Keeps `/data/adb/mihomo_tproxy/ctl.sh` aligned with the APK asset so upgrades
+     * automatically pick up bug fixes and the root-side network watcher.
+     */
+    fun syncControlScript(): Boolean = runCatching {
+        val ctl = ctx.assets.open("ctl.sh").readBytes()
+        val currentSize = sizeOf(CTL)
+        if (currentSize == ctl.size.toLong()) {
+            val existing = RootShell.exec("cat $CTL 2>/dev/null", 8).out.toByteArray()
+            if (existing.contentEquals(ctl)) return true
+        }
+        pushBytes(CTL, ctl, 0b111101101)
+    }.getOrDefault(false)
 
     /** Replaces the core binary from a downloaded .gz asset. */
     fun installBinaryGz(gz: ByteArray, version: String): Boolean {

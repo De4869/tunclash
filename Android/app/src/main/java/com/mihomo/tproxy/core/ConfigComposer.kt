@@ -114,6 +114,8 @@ object ConfigComposer {
         b.append("ipv6: true\n")
         b.append("unified-delay: true\n")
         b.append("tcp-concurrent: true\n")
+        b.append("keep-alive-idle: 15\n")
+        b.append("keep-alive-interval: 15\n")
         b.append("find-process-mode: strict\n")
         b.append("external-controller: 127.0.0.1:9090\n")
         b.append("secret: ").append(Yaml.quote(s.secret)).append("\n")
@@ -160,6 +162,8 @@ object ConfigComposer {
         ).forEach { b.append("    - ").append(Yaml.quote(it)).append("\n") }
         b.append("  default-nameserver:\n    - 223.5.5.5\n    - 119.29.29.29\n")
         b.append("  proxy-server-nameserver:\n    - 223.5.5.5\n    - 119.29.29.29\n")
+        b.append("  direct-nameserver:\n    - 223.5.5.5\n    - 119.29.29.29\n    - \"https://dns.alidns.com/dns-query\"\n")
+        b.append("  direct-nameserver-follow-policy: false\n")
         b.append("  nameserver:\n")
         dns.forEach { b.append("    - ").append(Yaml.quote(it)).append("\n") }
         b.append("  nameserver-policy:\n")
@@ -366,23 +370,23 @@ object ConfigComposer {
         list(listOf(AUTO, FALLBACK, BALANCE) + regions.keys.toList() + names)
         // url-test
         b.append("  - name: ").append(q(AUTO)).append("\n    type: url-test\n")
-        b.append("    url: http://www.gstatic.com/generate_204\n    interval: 180\n    tolerance: 50\n")
+        b.append("    url: http://www.gstatic.com/generate_204\n    interval: 120\n    timeout: 2000\n    max-failed-times: 3\n    tolerance: 50\n")
         b.append("    lazy: false\n    proxies:\n")
         list(names)
         // fallback
         b.append("  - name: ").append(q(FALLBACK)).append("\n    type: fallback\n")
-        b.append("    url: http://www.gstatic.com/generate_204\n    interval: 180\n    lazy: false\n")
+        b.append("    url: http://www.gstatic.com/generate_204\n    interval: 120\n    timeout: 2000\n    max-failed-times: 3\n    lazy: false\n")
         b.append("    proxies:\n")
         list(names)
         // load balance
         b.append("  - name: ").append(q(BALANCE)).append("\n    type: load-balance\n")
-        b.append("    url: http://www.gstatic.com/generate_204\n    interval: 180\n    strategy: consistent-hashing\n")
+        b.append("    url: http://www.gstatic.com/generate_204\n    interval: 120\n    timeout: 2000\n    max-failed-times: 3\n    strategy: consistent-hashing\n")
         b.append("    proxies:\n")
         list(names)
         // region groups
         regions.forEach { (label, members) ->
             b.append("  - name: ").append(q(label)).append("\n    type: url-test\n")
-            b.append("    url: http://www.gstatic.com/generate_204\n    interval: 180\n    tolerance: 50\n")
+            b.append("    url: http://www.gstatic.com/generate_204\n    interval: 120\n    timeout: 2000\n    max-failed-times: 3\n    tolerance: 50\n")
             b.append("    lazy: false\n    proxies:\n")
             list(members)
         }

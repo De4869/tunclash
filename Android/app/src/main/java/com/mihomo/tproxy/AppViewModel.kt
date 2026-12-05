@@ -7,6 +7,8 @@ import com.mihomo.tproxy.core.ConfigComposer
 import com.mihomo.tproxy.core.CoreUpdater
 import com.mihomo.tproxy.core.CoreManager
 import com.mihomo.tproxy.core.MihomoApi
+import com.mihomo.tproxy.core.NetworkMonitor
+import com.mihomo.tproxy.core.NetworkRecovery
 import com.mihomo.tproxy.core.RootShell
 import com.mihomo.tproxy.data.Store
 import com.mihomo.tproxy.data.SubFetcher
@@ -56,6 +58,7 @@ data class UiState(
     val updateUrl: String = "",
     val updating: Boolean = false,
     val updateProgress: Int = 0,
+    val lastNetworkEvent: String = "",
     val settings: ProxySettings = ProxySettings()
 ) {
     val activeProfile: Profile? get() = profiles.firstOrNull { it.id == activeId }
@@ -94,9 +97,28 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     private var trafficJob: Job? = null
     private var logJob: Job? = null
     private var pollJob: Job? = null
+    private val networkMonitor = NetworkMonitor(app, viewModelScope) { snap ->
+        handleNetworkSwitch(snap.transportLabel)
+    }
 
     init {
+        networkMonitor.start()
         viewModelScope.launch(Dispatchers.IO) { bootstrap() }
+    }
+
+    override fun onCleared() {
+        networkMonitor.stop()
+        super.onCleared()
+    }
+
+    private suspend fun handleNetworkSwitch(transportLabel: String) {
+        if (!_state.value.coreRunning && api.version() == null) return
+        val res = NetworkRecovery.recover(api, transportLabel)
+        refreshProxies()
+        val secs = String.format(java.util.Locale.US, "%.1fs", res.elapsedMs / 1000.0)
+        val msg = "已切换至${transportLabel}，连接已重建 ($secs)"
+        _state.update { it.copy(lastNetworkEvent = msg) }
+        toast(msg)
     }
 
     private fun refreshNodeCounts() {
@@ -132,7 +154,10 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     private suspend fun ensureInstalled(): Boolean {
         val installed = core.installedVersion()
-        if (installed.isNotBlank() && core.binaryExists()) return true
+        if (installed.isNotBlank() && core.binaryExists()) {
+            core.syncControlScript()
+            return true
+        }
         _state.update { it.copy(installing = "安装内核…") }
         val r = core.installCore { step -> _state.update { it.copy(installing = step) } }
         _state.update { it.copy(installing = null) }

@@ -5,6 +5,7 @@ BIN=$DIR/bin/mihomo
 CFG=$DIR/data/config.yaml
 LOGF=$DIR/logs/core.log
 PIDF=$DIR/run/core.pid
+WATCH_PIDF=$DIR/run/netwatch.pid
 TUN=mihomo0
 
 is_running() {
@@ -70,9 +71,80 @@ cleanup_ipv6() {
   done
 }
 
+# ---------- root-side network handoff watcher (fallback when app is killed) ----------
+
+cfg_port() {
+  p=$(sed -n 's/^external-controller:[[:space:]]*.*:\([0-9][0-9]*\).*/\1/p' "$CFG" 2>/dev/null | head -n 1)
+  [ -n "$p" ] && echo "$p" || echo "9090"
+}
+
+cfg_secret() {
+  sed -n 's/^secret:[[:space:]]*//p' "$CFG" 2>/dev/null | head -n 1 | tr -d "\"'\r"
+}
+
+api_hit() {
+  method="$1"
+  path="$2"
+  port="$(cfg_port)"
+  sec="$(cfg_secret)"
+  if command -v curl >/dev/null 2>&1; then
+    curl -sS -m 3 -X "$method" -H "Authorization: Bearer $sec" "http://127.0.0.1:$port$path" >/dev/null 2>&1
+  elif command -v nc >/dev/null 2>&1; then
+    printf '%s %s HTTP/1.1\r\nHost: 127.0.0.1:%s\r\nAuthorization: Bearer %s\r\nContent-Length: 0\r\nConnection: close\r\n\r\n' \
+      "$method" "$path" "$port" "$sec" | nc -w 3 127.0.0.1 "$port" >/dev/null 2>&1
+  elif command -v toybox >/dev/null 2>&1; then
+    printf '%s %s HTTP/1.1\r\nHost: 127.0.0.1:%s\r\nAuthorization: Bearer %s\r\nContent-Length: 0\r\nConnection: close\r\n\r\n' \
+      "$method" "$path" "$port" "$sec" | toybox nc -w 3 127.0.0.1 "$port" >/dev/null 2>&1
+  fi
+}
+
+net_sig() {
+  {
+    ip rule show 2>/dev/null | grep -E 'lookup (wlan|rmnet|ccmni|eth|usb|rndis)'
+    ip -4 addr show scope global 2>/dev/null | grep 'inet ' | grep -v 'mihomo0'
+  } | tr '\n' ';'
+}
+
+stop_netwatch() {
+  if [ -f "$WATCH_PIDF" ]; then
+    WP=$(cat "$WATCH_PIDF" 2>/dev/null)
+    [ -n "$WP" ] && kill -TERM "$WP" 2>/dev/null
+    rm -f "$WATCH_PIDF"
+  fi
+}
+
+netwatch_loop() {
+  sleep 3
+  prev="$(net_sig)"
+  while is_running; do
+    sleep 2
+    cur="$(net_sig)"
+    if [ "$cur" != "$prev" ]; then
+      sleep 1
+      cur="$(net_sig)"
+      prev="$cur"
+      # When the TunClash app process is alive, its ConnectivityManager callback handles
+      # handoff immediately (including parallel group probing), so avoid double-closing.
+      if [ -n "$cur" ] && ! pidof com.mihomo.tproxy >/dev/null 2>&1; then
+        api_hit DELETE /connections
+        api_hit POST /cache/dns/flush
+        echo "level=info msg=\"[netwatch] network changed (app offline), closed stale connections & flushed DNS\"" >> "$LOGF"
+      fi
+    fi
+  done
+  rm -f "$WATCH_PIDF"
+}
+
+start_netwatch() {
+  stop_netwatch
+  nohup sh "$0" netwatch >/dev/null 2>&1 &
+  echo $! > "$WATCH_PIDF"
+}
+
 start() {
   if is_running; then echo "already running"; return 0; fi
   rm -f "$PIDF"
+  stop_netwatch
   cleanup_ipv6
   cleanup_rules
   mkdir -p $DIR/run $DIR/logs $DIR/data
@@ -82,19 +154,26 @@ start() {
   echo $! > $PIDF
   i=0
   while [ $i -lt 80 ]; do
-    if grep -q "RESTful API listening" $LOGF 2>/dev/null; then block_tun_ipv6; echo started; return 0; fi
+    if grep -q "RESTful API listening" $LOGF 2>/dev/null; then
+      block_tun_ipv6
+      start_netwatch
+      echo started
+      return 0
+    fi
     if ! kill -0 $(cat $PIDF 2>/dev/null) 2>/dev/null; then echo "exit early"; return 1; fi
     sleep 0.1
     i=$((i+1))
   done
   block_tun_ipv6
+  start_netwatch
   echo started
   return 0
 }
 
 stop() {
+  stop_netwatch
   if [ -f "$PIDF" ]; then
-    P=$(cat $PIDF 2>/dev/null)
+    P=$(cat "$PIDF" 2>/dev/null)
     kill -TERM $P 2>/dev/null
     i=0
     while kill -0 $P 2>/dev/null && [ $i -lt 40 ]; do sleep 0.1; i=$((i+1)); done
@@ -113,6 +192,7 @@ case "$1" in
   stop) stop ;;
   restart) stop; sleep 0.5; start ;;
   status) if is_running; then echo running; else echo stopped; fi ;;
-  cleanup) cleanup_ipv6; cleanup_rules; echo cleaned ;;
+  cleanup) stop_netwatch; cleanup_ipv6; cleanup_rules; echo cleaned ;;
+  netwatch) netwatch_loop ;;
   *) echo "usage: $0 start|stop|restart|status|cleanup" ;;
 esac
