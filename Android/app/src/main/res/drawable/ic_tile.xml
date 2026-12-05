@@ -4,19 +4,19 @@
     android:height="24dp"
     android:viewportWidth="24"
     android:viewportHeight="24">
-    <!-- hexagon badge: stands out from generic power / shield / wifi tiles -->
+
+    <!-- TunClash Kinetic T-Prism + Express Chevron on crisp 24dp optical grid -->
     <path
-        android:pathData="M12,3 L19.6,7.4 L19.6,16.6 L12,21 L4.4,16.6 L4.4,7.4 Z"
+        android:pathData="M9.15,6.4 H14.3 L11.75,19.65 Q11.4,21.2 9.7,21.2 H7.9 Q6.05,21.2 6.4,19.5 Z"
+        android:fillColor="#FFFFFFFF" />
+    <path
+        android:pathData="M5.9,3.0 H19.2 Q21.1,3.0 20.7,4.8 L20.3,6.25 Q19.95,7.75 18.2,7.75 H4.95 Q3.05,7.75 3.45,5.95 L3.85,4.5 Q4.2,3.0 5.9,3.0 Z"
+        android:fillColor="#FFFFFFFF" />
+    <path
+        android:pathData="M15.6,11.0 L19.55,15.35 L14.6,19.7"
         android:strokeColor="#FFFFFFFF"
-        android:strokeWidth="1.6"
+        android:strokeWidth="3.2"
+        android:strokeLineCap="round"
         android:strokeLineJoin="round"
-        android:strokeLineCap="round"
-        android:fillColor="#00000000" />
-    <!-- T monogram -->
-    <path
-        android:pathData="M7.8,8.8 L16.2,8.8 M12,8.8 L12,16.4"
-        android:strokeColor="#FFFFFFFF"
-        android:strokeWidth="2.4"
-        android:strokeLineCap="round"
         android:fillColor="#00000000" />
 </vector>

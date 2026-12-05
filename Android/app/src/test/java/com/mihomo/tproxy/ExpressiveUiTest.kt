@@ -158,6 +158,83 @@ class ExpressiveUiTest {
         renderHomePreview(dark = false, outFile = File(outDir, "home_expressive_light.png"))
     }
 
+    @Test
+    fun renderIconShowcaseWhenEnabled() {
+        val outDir = System.getenv("TUNCLASH_DUMP_PREVIEWS")?.takeIf { it.isNotBlank() } ?: return
+        File(outDir).mkdirs()
+        val ctx = rule.activity
+        val bg = ctx.getDrawable(R.drawable.ic_launcher_background)!!
+        val fg = ctx.getDrawable(R.drawable.ic_launcher_foreground)!!
+        val mono = ctx.getDrawable(R.drawable.ic_launcher_monochrome)!!
+        val tile = ctx.getDrawable(R.drawable.ic_tile)!!
+
+        // Compose a crisp 960x360 showcase: Squircle | Circle | Material You Themed | QuickTile
+        val sheet = Bitmap.createBitmap(960, 360, Bitmap.Config.ARGB_8888)
+        val c = Canvas(sheet)
+        c.drawColor(0xFFF2F5F3.toInt())
+
+        fun drawAdaptive(cx: Float, cy: Float, size: Float, cornerRadius: Float) {
+            // Adaptive icons display the center 72/108 (2/3) of the 108dp canvas
+            val full = (size * 1.5f).toInt()
+            val iconBmp = Bitmap.createBitmap(full, full, Bitmap.Config.ARGB_8888)
+            val ic = Canvas(iconBmp)
+            bg.setBounds(0, 0, full, full); bg.draw(ic)
+            fg.setBounds(0, 0, full, full); fg.draw(ic)
+
+            val save = c.save()
+            val left = cx - size / 2f
+            val top = cy - size / 2f
+            val clipPath = android.graphics.Path().apply {
+                addRoundRect(left, top, left + size, top + size, cornerRadius, cornerRadius, android.graphics.Path.Direction.CW)
+            }
+            c.clipPath(clipPath)
+            val crop = (full - size) / 2f
+            c.drawBitmap(iconBmp, left - crop, top - crop, null)
+            c.restoreToCount(save)
+        }
+
+        // 1. HyperOS / Xiaomi Squircle
+        drawAdaptive(140f, 180f, 200f, 48f)
+        // 2. Android Circle
+        drawAdaptive(380f, 180f, 200f, 100f)
+
+        // 3. Material You Themed Monochrome Icon
+        run {
+            val size = 200f
+            val full = (size * 1.5f).toInt()
+            val monoBmp = Bitmap.createBitmap(full, full, Bitmap.Config.ARGB_8888)
+            val mc = Canvas(monoBmp)
+            mc.drawColor(0xFFCDE9DF.toInt())
+            val tinted = mono.mutate()
+            tinted.setTint(0xFF0E4F40.toInt())
+            tinted.setBounds(0, 0, full, full); tinted.draw(mc)
+            val save = c.save()
+            val left = 620f - size / 2f
+            val top = 180f - size / 2f
+            val clipPath = android.graphics.Path().apply {
+                addRoundRect(left, top, left + size, top + size, 48f, 48f, android.graphics.Path.Direction.CW)
+            }
+            c.clipPath(clipPath)
+            val crop = (full - size) / 2f
+            c.drawBitmap(monoBmp, left - crop, top - crop, null)
+            c.restoreToCount(save)
+        }
+
+        // 4. Quick Settings Tile (dark pill + 24dp vector)
+        run {
+            val paint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+                color = 0xFF142923.toInt()
+            }
+            c.drawRoundRect(755f, 115f, 925f, 245f, 42f, 42f, paint)
+            val tMut = tile.mutate()
+            tMut.setTint(0xFFA6F2DC.toInt())
+            tMut.setBounds(804, 144, 876, 216)
+            tMut.draw(c)
+        }
+
+        FileOutputStream(File(outDir, "icon_showcase.png")).use { sheet.compress(Bitmap.CompressFormat.PNG, 100, it) }
+    }
+
     private fun renderHomePreview(dark: Boolean, outFile: File) {
         rule.mainClock.autoAdvance = false
         rule.setContent {

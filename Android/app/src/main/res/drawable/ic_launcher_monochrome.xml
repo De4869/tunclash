@@ -4,17 +4,28 @@
     android:height="108dp"
     android:viewportWidth="108"
     android:viewportHeight="108">
+
+    <group
+        android:pivotX="54"
+        android:pivotY="54"
+        android:scaleX="0.90"
+        android:scaleY="0.90"
+        android:translateX="0.8"
+        android:translateY="0.4">
+
+    <!-- Material You Monochrome Themed Icon: Kinetic T-Prism + Express Chevron -->
     <path
-        android:pathData="M54,28 L76.5,41 L76.5,67 L54,80 L31.5,67 L31.5,41 Z"
+        android:pathData="M46.5,39.0 H60.0 L53.4,73.8 Q52.5,78.0 48.0,78.0 H43.2 Q38.4,78.0 39.3,73.5 Z"
+        android:fillColor="#FFFFFFFF" />
+    <path
+        android:pathData="M38.0,30.0 H73.0 Q78.0,30.0 77.0,34.8 L76.0,38.5 Q75.1,42.5 70.5,42.5 H35.5 Q30.5,42.5 31.5,37.7 L32.5,34.0 Q33.4,30.0 38.0,30.0 Z"
+        android:fillColor="#FFFFFFFF" />
+    <path
+        android:pathData="M63.5,51.0 L73.8,62.5 L60.8,74.0"
         android:strokeColor="#FFFFFFFF"
-        android:strokeWidth="3.4"
+        android:strokeWidth="8.8"
+        android:strokeLineCap="round"
         android:strokeLineJoin="round"
-        android:strokeLineCap="round"
         android:fillColor="#00000000" />
-    <path
-        android:pathData="M42,45 L66,45 M54,45 L54,70"
-        android:strokeColor="#FFFFFFFF"
-        android:strokeWidth="4.8"
-        android:strokeLineCap="round"
-        android:fillColor="#00000000" />
+    </group>
 </vector>
