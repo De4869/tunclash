@@ -56,7 +56,38 @@ class MihomoApi(var secret: String = "mihomo-tproxy", var port: Int = 9090) {
             }
             c.responseCode in 200..299
         } finally { c.disconnect() }
+    }.recoverCatching { err ->
+        if (err is java.net.ProtocolException && method == "PATCH") {
+            rawLoopbackRequest(method, path, body.orEmpty(), timeout)
+        } else {
+            false
+        }
     }.getOrDefault(false)
+
+    /** Fallback for JVMs whose HttpURLConnection rejects HTTP PATCH. */
+    private fun rawLoopbackRequest(method: String, path: String, body: String, timeout: Int): Boolean {
+        val payload = body.toByteArray(Charsets.UTF_8)
+        return java.net.Socket().use { sock ->
+            sock.connect(java.net.InetSocketAddress("127.0.0.1", port), timeout)
+            sock.soTimeout = timeout
+            val req = buildString {
+                append(method).append(' ').append(path).append(" HTTP/1.1\r\n")
+                append("Host: 127.0.0.1:").append(port).append("\r\n")
+                append("Authorization: Bearer ").append(secret).append("\r\n")
+                append("Content-Type: application/json\r\n")
+                append("Content-Length: ").append(payload.size).append("\r\n")
+                append("Connection: close\r\n\r\n")
+            }
+            sock.getOutputStream().apply {
+                write(req.toByteArray(Charsets.US_ASCII))
+                if (payload.isNotEmpty()) write(payload)
+                flush()
+            }
+            val statusLine = BufferedReader(InputStreamReader(sock.getInputStream())).readLine().orEmpty()
+            val code = statusLine.split(' ').getOrNull(1)?.toIntOrNull() ?: 0
+            code in 200..299
+        }
+    }
 
     fun version(): String? = get("/version")?.optString("version")?.takeIf { it.isNotBlank() }
 
@@ -74,6 +105,10 @@ class MihomoApi(var secret: String = "mihomo-tproxy", var port: Int = 9090) {
 
     fun setMode(mode: String): Boolean =
         request("PATCH", "/configs", "{\"mode\":\"" + mode + "\"}")
+
+    /** Forces Mihomo's outbound dialer onto the new physical uplink interface immediately. */
+    fun setInterfaceName(iface: String): Boolean =
+        request("PATCH", "/configs", "{\"interface-name\":\"" + esc(iface) + "\"}")
 
     fun select(group: String, node: String): Boolean =
         request("PUT", "/proxies/" + enc(group), "{\"name\":\"" + esc(node) + "\"}")

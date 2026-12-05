@@ -71,7 +71,12 @@ cleanup_ipv6() {
   done
 }
 
-# ---------- root-side network handoff watcher (fallback when app is killed) ----------
+# ---------- root-side network handoff watcher ----------
+# Android Netd switches Wi-Fi <-> Cellular by rewriting ip rule 31000 without
+# always triggering sing-tun's netlink route monitor (which otherwise stalls for
+# ~30s on the dead interface). This watcher detects the new uplink interface
+# within ~1s even when the app is killed or frozen by Android/HyperOS Doze,
+# and immediately rebinds Mihomo via PATCH /configs {"interface-name": ...}.
 
 cfg_port() {
   p=$(sed -n 's/^external-controller:[[:space:]]*.*:\([0-9][0-9]*\).*/\1/p' "$CFG" 2>/dev/null | head -n 1)
@@ -82,27 +87,43 @@ cfg_secret() {
   sed -n 's/^secret:[[:space:]]*//p' "$CFG" 2>/dev/null | head -n 1 | tr -d "\"'\r"
 }
 
-api_hit() {
+raw_http() {
   method="$1"
   path="$2"
+  body="$3"
   port="$(cfg_port)"
   sec="$(cfg_secret)"
+  blen=$(printf '%s' "$body" | wc -c | tr -d ' ')
   if command -v curl >/dev/null 2>&1; then
-    curl -sS -m 3 -X "$method" -H "Authorization: Bearer $sec" "http://127.0.0.1:$port$path" >/dev/null 2>&1
+    if [ "$blen" -gt 0 ]; then
+      curl -sS -m 3 -X "$method" -H "Authorization: Bearer $sec" -H "Content-Type: application/json" -d "$body" "http://127.0.0.1:$port$path" 2>/dev/null
+    else
+      curl -sS -m 3 -X "$method" -H "Authorization: Bearer $sec" "http://127.0.0.1:$port$path" 2>/dev/null
+    fi
   elif command -v nc >/dev/null 2>&1; then
-    printf '%s %s HTTP/1.1\r\nHost: 127.0.0.1:%s\r\nAuthorization: Bearer %s\r\nContent-Length: 0\r\nConnection: close\r\n\r\n' \
-      "$method" "$path" "$port" "$sec" | nc -w 3 127.0.0.1 "$port" >/dev/null 2>&1
+    printf '%s %s HTTP/1.1\r\nHost: 127.0.0.1:%s\r\nAuthorization: Bearer %s\r\nContent-Type: application/json\r\nContent-Length: %s\r\nConnection: close\r\n\r\n%s' \
+      "$method" "$path" "$port" "$sec" "$blen" "$body" | nc -w 3 127.0.0.1 "$port" 2>/dev/null
   elif command -v toybox >/dev/null 2>&1; then
-    printf '%s %s HTTP/1.1\r\nHost: 127.0.0.1:%s\r\nAuthorization: Bearer %s\r\nContent-Length: 0\r\nConnection: close\r\n\r\n' \
-      "$method" "$path" "$port" "$sec" | toybox nc -w 3 127.0.0.1 "$port" >/dev/null 2>&1
+    printf '%s %s HTTP/1.1\r\nHost: 127.0.0.1:%s\r\nAuthorization: Bearer %s\r\nContent-Type: application/json\r\nContent-Length: %s\r\nConnection: close\r\n\r\n%s' \
+      "$method" "$path" "$port" "$sec" "$blen" "$body" | toybox nc -w 3 127.0.0.1 "$port" 2>/dev/null
   fi
 }
 
-net_sig() {
-  {
-    ip rule show 2>/dev/null | grep -E 'lookup (wlan|rmnet|ccmni|eth|usb|rndis)'
-    ip -4 addr show scope global 2>/dev/null | grep 'inet ' | grep -v 'mihomo0'
-  } | tr '\n' ';'
+default_uplink_iface() {
+  # Android Netd default network rule (priority 31000; fallback to highest-pref cellular/wifi lookup)
+  iface=$(ip rule show 2>/dev/null | sed -n 's/^31000:.*lookup \([^ ]*\).*/\1/p' | head -n 1)
+  if [ -z "$iface" ]; then
+    iface=$(ip rule show 2>/dev/null | sed -n 's/.*lookup \(\(wlan\|rmnet\|ccmni\|eth\|usb\|rndis\)[^ ]*\).*/\1/p' | tail -n 1)
+  fi
+  case "$iface" in
+    ""|local|main|default|local_network|mihomo0|tun*|dummy*|*_local) echo "" ;;
+    *) echo "$iface" ;;
+  esac
+}
+
+iface_ipv4() {
+  [ -n "$1" ] || return 0
+  ip -4 addr show dev "$1" scope global 2>/dev/null | sed -n 's/.*inet \([^/ ]*\).*/\1/p' | head -n 1
 }
 
 stop_netwatch() {
@@ -114,21 +135,30 @@ stop_netwatch() {
 }
 
 netwatch_loop() {
-  sleep 3
-  prev="$(net_sig)"
+  sleep 2
+  prev_if="$(default_uplink_iface)"
+  prev_ip="$(iface_ipv4 "$prev_if")"
   while is_running; do
-    sleep 2
-    cur="$(net_sig)"
-    if [ "$cur" != "$prev" ]; then
+    sleep 1
+    cur_if="$(default_uplink_iface)"
+    cur_ip="$(iface_ipv4 "$cur_if")"
+    if [ -n "$cur_if" ] && { [ "$cur_if" != "$prev_if" ] || [ "$cur_ip" != "$prev_ip" ]; }; then
+      # Brief settle window so Android finishes assigning IP and the foreground app
+      # (if awake) gets first crack at rebinding + group probing.
       sleep 1
-      cur="$(net_sig)"
-      prev="$cur"
-      # When the TunClash app process is alive, its ConnectivityManager callback handles
-      # handoff immediately (including parallel group probing), so avoid double-closing.
-      if [ -n "$cur" ] && ! pidof com.mihomo.tproxy >/dev/null 2>&1; then
-        api_hit DELETE /connections
-        api_hit POST /cache/dns/flush
-        echo "level=info msg=\"[netwatch] network changed (app offline), closed stale connections & flushed DNS\"" >> "$LOGF"
+      cur_if="$(default_uplink_iface)"
+      cur_ip="$(iface_ipv4 "$cur_if")"
+      prev_if="$cur_if"
+      prev_ip="$cur_ip"
+      [ -n "$cur_if" ] || continue
+      live_cfg="$(raw_http GET /configs "")"
+      # Skip duplicate close only if the app already rebound Mihomo to this exact interface
+      # AND only the interface changed (same IP). If Mihomo is still on old/empty interface, rebind now.
+      if ! printf '%s' "$live_cfg" | grep -q "\"interface-name\":\"$cur_if\""; then
+        raw_http PATCH /configs "{\"interface-name\":\"$cur_if\"}" >/dev/null
+        raw_http DELETE /connections "" >/dev/null
+        raw_http POST /cache/dns/flush "" >/dev/null
+        echo "level=info msg=\"[netwatch] rebound outbound interface => $cur_if ($cur_ip), flushed stale connections & DNS\"" >> "$LOGF"
       fi
     fi
   done

@@ -17,12 +17,15 @@ import kotlinx.coroutines.launch
 
 data class NetworkSnapshot(
     val fingerprint: String,
-    val transportLabel: String
+    val transportLabel: String,
+    val interfaceName: String = ""
 )
 
 data class NetworkRecoveryResult(
     val transportLabel: String,
+    val interfaceName: String,
     val elapsedMs: Long,
+    val reboundInterface: Boolean,
     val closedConnections: Boolean,
     val flushedDns: Boolean,
     val probedGroups: Int
@@ -38,7 +41,7 @@ data class NetworkRecoveryResult(
  */
 class NetworkSwitchDebouncer(
     private val scope: CoroutineScope,
-    private val debounceMs: Long = 900L,
+    private val debounceMs: Long = 500L,
     private val onSwitch: suspend (NetworkSnapshot) -> Unit
 ) {
     private val lock = Any()
@@ -111,9 +114,17 @@ object NetworkRecovery {
     suspend fun recover(
         api: MihomoApi,
         transportLabel: String,
+        interfaceName: String = "",
         probeTimeoutMs: Int = 2000
     ): NetworkRecoveryResult = coroutineScope {
         val t0 = System.nanoTime()
+        // Android Netd flips ip rule 31000 without always waking sing-tun's netlink monitor
+        // (which can stall on the dead interface for 30s). Rebind Mihomo's outbound interface first.
+        val rebound = if (isPhysicalUplink(interfaceName)) {
+            api.setInterfaceName(interfaceName)
+        } else {
+            false
+        }
         val closed = api.closeAllConnections()
         val flushed = api.flushDnsCache()
         val groups = autoGroups(api)
@@ -129,11 +140,19 @@ object NetworkRecovery {
         val elapsedMs = ((System.nanoTime() - t0) / 1_000_000L).coerceAtLeast(1L)
         NetworkRecoveryResult(
             transportLabel = transportLabel,
+            interfaceName = interfaceName,
             elapsedMs = elapsedMs,
+            reboundInterface = rebound,
             closedConnections = closed,
             flushedDns = flushed,
             probedGroups = probed
         )
+    }
+
+    internal fun isPhysicalUplink(iface: String): Boolean {
+        if (iface.isBlank()) return false
+        if (iface == "mihomo0" || iface == "lo" || iface.startsWith("tun") || iface.startsWith("dummy")) return false
+        return true
     }
 
     private fun autoGroups(api: MihomoApi): List<String> {
@@ -158,7 +177,7 @@ object NetworkRecovery {
 class NetworkMonitor(
     ctx: Context,
     scope: CoroutineScope,
-    debounceMs: Long = 900L,
+    debounceMs: Long = 500L,
     onNetworkSwitched: suspend (NetworkSnapshot) -> Unit
 ) {
     private val cm = ctx.applicationContext.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
@@ -192,7 +211,13 @@ class NetworkMonitor(
             ?.joinToString(",")
             .orEmpty()
         val fp = "${network.networkHandle}|$label|$iface|$addrs"
-        debouncer.onNetworkChanged(NetworkSnapshot(fingerprint = fp, transportLabel = label))
+        debouncer.onNetworkChanged(
+            NetworkSnapshot(
+                fingerprint = fp,
+                transportLabel = label,
+                interfaceName = iface
+            )
+        )
     }
 
     fun start() {

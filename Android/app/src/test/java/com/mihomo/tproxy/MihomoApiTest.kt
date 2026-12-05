@@ -104,12 +104,15 @@ class MihomoApiTest {
     }
 
     @Test
-    fun networkRecoveryClosesConnectionsFlushesDnsAndProbesAutoGroups() = runBlocking {
-        val result = NetworkRecovery.recover(api, transportLabel = "Wi-Fi", probeTimeoutMs = 1000)
+    fun networkRecoveryRebindsInterfaceClosesConnectionsFlushesDnsAndProbesAutoGroups() = runBlocking {
+        val result = NetworkRecovery.recover(api, transportLabel = "Wi-Fi", interfaceName = "wlan0", probeTimeoutMs = 1000)
+        assertTrue(result.reboundInterface)
         assertTrue(result.closedConnections)
         assertTrue(result.flushedDns)
         assertEquals(2, result.probedGroups)
         assertEquals("Wi-Fi", result.transportLabel)
+        assertEquals("wlan0", result.interfaceName)
+        assertTrue(requests.any { it.startsWith("PATCH /configs") })
         assertTrue(requests.any { it.startsWith("DELETE /connections") })
         assertTrue(requests.any { it.startsWith("POST /cache/dns/flush") })
         assertEquals(2, requests.count { it.startsWith("GET /group/") })

@@ -105,7 +105,7 @@ class CoreRepository(
     private var pollJob: Job? = null
 
     private val networkMonitor = NetworkMonitor(app, scope) { snap ->
-        handleNetworkSwitch(snap.transportLabel)
+        handleNetworkSwitch(snap.transportLabel, snap.interfaceName)
     }
 
     private val platformTargets = listOf(
@@ -229,12 +229,13 @@ class CoreRepository(
         }
     }
 
-    private suspend fun handleNetworkSwitch(transportLabel: String) {
+    private suspend fun handleNetworkSwitch(transportLabel: String, interfaceName: String) {
         if (!_coreState.value.coreRunning && api.version() == null) return
-        val res = NetworkRecovery.recover(api, transportLabel)
+        val res = NetworkRecovery.recover(api, transportLabel, interfaceName)
         refreshProxies()
         val secs = String.format(Locale.US, "%.1fs", res.elapsedMs / 1000.0)
-        val msg = "已切换至${transportLabel}，连接已重建 ($secs)"
+        val via = if (interfaceName.isNotBlank()) " · $interfaceName" else ""
+        val msg = "已切换至${transportLabel}${via}，已秒速重连 ($secs)"
         _coreState.update { it.copy(lastNetworkEvent = msg) }
         emitMessage(msg)
     }
