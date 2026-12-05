@@ -76,7 +76,8 @@ cleanup_ipv6() {
 # always triggering sing-tun's netlink route monitor (which otherwise stalls for
 # ~30s on the dead interface). This watcher detects the new uplink interface
 # within ~1s even when the app is killed or frozen by Android/HyperOS Doze,
-# and immediately rebinds Mihomo via PATCH /configs {"interface-name": ...}.
+# immediately rebinds Mihomo via PATCH /configs {"interface-name": ...}, and
+# delivers an optional 4s auto-dismissing background notification.
 
 cfg_port() {
   p=$(sed -n 's/^external-controller:[[:space:]]*.*:\([0-9][0-9]*\).*/\1/p' "$CFG" 2>/dev/null | head -n 1)
@@ -126,6 +127,36 @@ iface_ipv4() {
   ip -4 addr show dev "$1" scope global 2>/dev/null | sed -n 's/.*inet \([^/ ]*\).*/\1/p' | head -n 1
 }
 
+iface_label() {
+  case "$1" in
+    wlan*|wifi*) echo "Wi-Fi" ;;
+    rmnet*|ccmni*|wwan*|pdp*) echo "蜂窝网络" ;;
+    eth*|usb*|rndis*) echo "以太网" ;;
+    *) echo "新网络" ;;
+  esac
+}
+
+is_app_foreground() {
+  dumpsys activity activities 2>/dev/null | grep -E 'topResumedActivity=|mResumedActivity:' | head -n 2 | grep -q 'com.mihomo.tproxy'
+}
+
+notify_handoff() {
+  [ -f "$DIR/no_net_notify" ] && return 0
+  is_app_foreground && return 0
+  label="$(iface_label "$1")"
+  case "$label" in
+    Wi-Fi) msg="已切换至 Wi-Fi · 已秒速重连" ;;
+    *) msg="已切换至${label} · 已秒速重连" ;;
+  esac
+  if pm path com.mihomo.tproxy >/dev/null 2>&1; then
+    # Explicit background broadcast wakes TunClash's lightweight receiver to post a
+    # branded, silent 4s auto-dismissing notification even if HyperOS froze the app.
+    am broadcast --user 0 -n com.mihomo.tproxy/.HandoffNotifyReceiver -f 0x01000000 --es message "$msg" >/dev/null 2>&1
+  elif command -v cmd >/dev/null 2>&1; then
+    cmd notification post -t "TunClash" tunclash_net "$msg" >/dev/null 2>&1
+  fi
+}
+
 stop_netwatch() {
   if [ -f "$WATCH_PIDF" ]; then
     WP=$(cat "$WATCH_PIDF" 2>/dev/null)
@@ -152,13 +183,13 @@ netwatch_loop() {
       prev_ip="$cur_ip"
       [ -n "$cur_if" ] || continue
       live_cfg="$(raw_http GET /configs "")"
-      # Skip duplicate close only if the app already rebound Mihomo to this exact interface
-      # AND only the interface changed (same IP). If Mihomo is still on old/empty interface, rebind now.
+      # Skip duplicate close if the app already rebound Mihomo to this exact interface.
       if ! printf '%s' "$live_cfg" | grep -q "\"interface-name\":\"$cur_if\""; then
         raw_http PATCH /configs "{\"interface-name\":\"$cur_if\"}" >/dev/null
         raw_http DELETE /connections "" >/dev/null
         raw_http POST /cache/dns/flush "" >/dev/null
         echo "level=info msg=\"[netwatch] rebound outbound interface => $cur_if ($cur_ip), flushed stale connections & DNS\"" >> "$LOGF"
+        notify_handoff "$cur_if"
       fi
     fi
   done

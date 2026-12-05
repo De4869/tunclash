@@ -37,8 +37,7 @@ if [ -f "$LIST" ]; then
   done < "$LIST"
 fi
 
-
-# ---- merge every provider into one list, de-duplicated by type+server+port+credential ----
+# ---- merge every provider into one list, de-duplicated by name ----
 MERGE="$DATA/all.yaml"
 cat > "$DATA/dedupe.awk" <<'AWKEOF'
 BEGIN { Q = sprintf("%c", 39) }
@@ -81,6 +80,8 @@ USECSV=$(echo $USED | tr ' ' ',')
   echo "ipv6: true"
   echo "unified-delay: true"
   echo "tcp-concurrent: true"
+  echo "keep-alive-idle: 15"
+  echo "keep-alive-interval: 15"
   echo "find-process-mode: strict"
   echo "external-controller: 127.0.0.1:9090"
   echo "secret: \"$SECRET\""
@@ -113,11 +114,12 @@ USECSV=$(echo $USED | tr ' ' ',')
   echo "  mtu: 9000"
   echo "dns:"
   echo "  enable: true"
-  echo "  listen: 0.0.0.0:1053"
+  echo "  listen: 127.0.0.1:1053"
   echo "  ipv6: false"
   echo "  enhanced-mode: fake-ip"
   echo "  fake-ip-range: 198.18.0.1/16"
   echo "  respect-rules: true"
+  echo "  direct-nameserver-follow-policy: true"
   echo "  fake-ip-filter:"
   echo "    - \"geosite:geolocation-!cn\""
   echo "    - \"*.lan\""
@@ -125,6 +127,9 @@ USECSV=$(echo $USED | tr ' ' ',')
   echo "    - \"+.msftconnecttest.com\""
   echo "    - \"+.msftncsi.com\""
   echo "  default-nameserver:"
+  echo "    - 223.5.5.5"
+  echo "    - 119.29.29.29"
+  echo "  direct-nameserver:"
   echo "    - 223.5.5.5"
   echo "    - 119.29.29.29"
   echo "  proxy-server-nameserver:"
@@ -145,7 +150,8 @@ USECSV=$(echo $USED | tr ' ' ',')
     echo "    health-check:"
     echo "      enable: true"
     echo "      url: http://www.gstatic.com/generate_204"
-    echo "      interval: 300"
+    echo "      interval: 120"
+    echo "      timeout: 2000"
     echo "proxy-groups:"
     echo "  - name: 🚀 节点选择"
     echo "    type: select"
@@ -154,24 +160,30 @@ USECSV=$(echo $USED | tr ' ' ',')
     echo "  - name: ♻️ 自动选择"
     echo "    type: url-test"
     echo "    url: http://www.gstatic.com/generate_204"
-    echo "    interval: 180"
+    echo "    interval: 120"
+    echo "    timeout: 2000"
     echo "    tolerance: 50"
+    echo "    max-failed-times: 3"
     echo "    lazy: false"
     echo "    use: [all]"
     echo "  - name: 🔯 故障转移"
     echo "    type: fallback"
     echo "    url: http://www.gstatic.com/generate_204"
-    echo "    interval: 180"
+    echo "    interval: 120"
+    echo "    timeout: 2000"
+    echo "    max-failed-times: 3"
     echo "    lazy: false"
     echo "    use: [all]"
-    for r in "🇭🇰 香港:香港|HK|Hong Kong" "🇯🇵 日本:日本|JP|Japan|东京|大阪" "🇸🇬 新加坡:新加坡|SG|Singapore|狮城" "🇺🇸 美国:美国|US|United States|洛杉矶|圣何塞" "🇹🇼 台湾:台湾|TW|Taiwan|台北" "🇰🇷 韩国:韩国|KR|Korea|首尔" "🇬🇧 英国:英国|UK|London|伦敦" "🇩🇪 德国:德国|DE|Germany|法兰克福" "🇫🇷 法国:法国|FR|France|巴黎" "🇳🇱 荷兰:荷兰|NL|Amsterdam|阿姆斯特丹"; do
+    for r in "🇭🇰 香港:香港|港·|HK|Hong Kong" "🇯🇵 日本:日本|日·|JP|Japan|东京|大阪" "🇸🇬 新加坡:新加坡|新·|SG|Singapore|狮城" "🇺🇸 美国:美国|美·|US|United States|洛杉矶|圣何塞|盐湖城|凤凰城" "🇹🇼 台湾:台湾|台·|TW|Taiwan|台北" "🇰🇷 韩国:韩国|韩·|KR|Korea|首尔" "🇬🇧 英国:英国|英·|UK|London|伦敦" "🇩🇪 德国:德国|德·|DE|Germany|法兰克福" "🇫🇷 法国:法国|法·|FR|France|巴黎" "🇳🇱 荷兰:荷兰|NL|Amsterdam|阿姆斯特丹"; do
       n=${r%%:*}
       f=${r#*:}
       echo "  - name: $n"
       echo "    type: url-test"
       echo "    url: http://www.gstatic.com/generate_204"
-      echo "    interval: 180"
+      echo "    interval: 120"
+      echo "    timeout: 2000"
       echo "    tolerance: 50"
+      echo "    max-failed-times: 3"
       echo "    lazy: false"
       echo "    use: [all]"
       echo "    filter: \"$f\""
