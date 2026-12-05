@@ -26,14 +26,29 @@ jobs:
 
       - uses: gradle/actions/setup-gradle@v4
 
+      - name: Version consistency
+        run: |
+          GV=$(grep -oP 'versionName\s*=\s*"\K[^"]+' Android/app/build.gradle.kts)
+          MV=$(grep -oP '^version=v\K.*' module/module.prop)
+          if [ "$GV" != "$MV" ]; then
+            echo "::error::Gradle versionName ($GV) != module.prop version ($MV)"
+            exit 1
+          fi
+          echo "version $GV"
+
       - name: Dependencies (mihomo + geo)
         run: bash scripts/fetch-deps.sh
 
       - name: Unit tests
         run: cd Android && ./gradlew testDebugUnitTest --no-daemon --console=plain
 
-      - name: Build
+      - name: Assemble debug
         run: cd Android && ./gradlew assembleDebug --no-daemon --console=plain
+
+      # compiles the release variant too, so R8/proguard/signing config breakage
+      # is caught on PRs instead of on the tag that publishes the app
+      - name: Assemble release (unsigned)
+        run: cd Android && ./gradlew assembleRelease --no-daemon --console=plain
 
       - uses: actions/upload-artifact@v4
         with:
