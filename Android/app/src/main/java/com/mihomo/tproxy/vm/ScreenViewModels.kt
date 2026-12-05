@@ -7,7 +7,9 @@ import com.mihomo.tproxy.AppContainer
 import com.mihomo.tproxy.data.CoreRepository
 import com.mihomo.tproxy.data.ProfileRepository
 import com.mihomo.tproxy.data.SettingsRepository
+import com.mihomo.tproxy.model.ConnectionsUiState
 import com.mihomo.tproxy.model.CoreUiState
+import com.mihomo.tproxy.model.OutboundIpState
 import com.mihomo.tproxy.model.PlatformResult
 import com.mihomo.tproxy.model.Profile
 import com.mihomo.tproxy.model.ProxiesUiState
@@ -28,6 +30,7 @@ class HomeViewModel(
     val coreState: StateFlow<CoreUiState> = coreRepo.coreState
     val proxiesState: StateFlow<ProxiesUiState> = coreRepo.proxiesState
     val trafficState: StateFlow<TrafficUiState> = coreRepo.trafficState
+    val connectionsState: StateFlow<ConnectionsUiState> = coreRepo.connectionsState
     val profiles: StateFlow<List<Profile>> = settingsRepo.profiles
     val activeId: StateFlow<String> = settingsRepo.activeId
     val settings: StateFlow<ProxySettings> = settingsRepo.settings
@@ -41,18 +44,21 @@ class HomeViewModel(
     fun stopCore() = coreRepo.stopCore()
     fun retryRoot() = coreRepo.retryRoot()
     fun resetTrafficTotals() = coreRepo.resetTrafficTotals()
+    fun dismissNetworkEvent() = coreRepo.dismissNetworkEvent()
 }
 
 class NodesViewModel(private val coreRepo: CoreRepository) : ViewModel() {
     val proxiesState: StateFlow<ProxiesUiState> = coreRepo.proxiesState
     val coreState: StateFlow<CoreUiState> = coreRepo.coreState
+    val testingNodes: StateFlow<Set<String>> = coreRepo.testingNodes
 
     fun refreshProxies() {
         viewModelScope.launch(Dispatchers.IO) { coreRepo.refreshProxies() }
     }
 
     fun select(group: String, node: String) = coreRepo.selectNode(group, node)
-    fun speedTestAll() = coreRepo.speedTestAll()
+    fun speedTestGroup(groupName: String) = coreRepo.speedTestGroup(groupName, autoSelectBest = false)
+    fun testSingleNode(nodeName: String) = coreRepo.testSingleNode(nodeName)
 }
 
 class SubsViewModel(
@@ -157,8 +163,11 @@ class SettingsViewModel(
 ) : ViewModel() {
     val settings: StateFlow<ProxySettings> = settingsRepo.settings
     val coreState: StateFlow<CoreUiState> = coreRepo.coreState
+    val connectionsState: StateFlow<ConnectionsUiState> = coreRepo.connectionsState
     val updateState: StateFlow<UpdateUiState> = coreRepo.updateState
     val bundledCoreVersion: String get() = coreRepo.bundledCoreVersion
+
+    fun setMode(mode: String) = coreRepo.setMode(mode)
 
     fun setTheme(mode: String) {
         settingsRepo.updateSettings(settingsRepo.settings.value.copy(themeMode = mode))
@@ -218,8 +227,23 @@ class LogsViewModel(private val coreRepo: CoreRepository) : ViewModel() {
 
 class TestViewModel(private val coreRepo: CoreRepository) : ViewModel() {
     val platformsState: StateFlow<List<PlatformResult>> = coreRepo.platformsState
+    val outboundIpState: StateFlow<OutboundIpState> = coreRepo.outboundIpState
     val coreState: StateFlow<CoreUiState> = coreRepo.coreState
     fun testPlatforms() = coreRepo.testPlatforms()
+    fun checkOutboundIp() = coreRepo.checkOutboundIp()
+    fun emitMessage(msg: String) = coreRepo.emitMessage(msg)
+}
+
+class ConnectionsViewModel(private val coreRepo: CoreRepository) : ViewModel() {
+    val connectionsState: StateFlow<ConnectionsUiState> = coreRepo.connectionsState
+    val coreState: StateFlow<CoreUiState> = coreRepo.coreState
+
+    fun refresh() {
+        viewModelScope.launch(Dispatchers.IO) { coreRepo.refreshConnections() }
+    }
+
+    fun close(id: String) = coreRepo.closeConnection(id)
+    fun closeAll() = coreRepo.closeAllConnections()
 }
 
 class AppViewModelFactory(private val container: AppContainer) : ViewModelProvider.Factory {
@@ -231,6 +255,7 @@ class AppViewModelFactory(private val container: AppContainer) : ViewModelProvid
         SettingsViewModel::class.java -> SettingsViewModel(container.coreRepo, container.profileRepo, container.settingsRepo) as T
         LogsViewModel::class.java -> LogsViewModel(container.coreRepo) as T
         TestViewModel::class.java -> TestViewModel(container.coreRepo) as T
+        ConnectionsViewModel::class.java -> ConnectionsViewModel(container.coreRepo) as T
         else -> throw IllegalArgumentException("Unknown ViewModel class: ${modelClass.name}")
     }
 }

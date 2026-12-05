@@ -97,8 +97,32 @@ class MihomoApi(var secret: String = "mihomo-tproxy", var port: Int = 9090) {
 
     fun connections(): JSONObject? = get("/connections", 6000)
 
+    /** Closes a single active connection by ID. */
+    fun closeConnection(id: String): Boolean = request("DELETE", "/connections/" + enc(id), null, 4000)
+
     /** Closes every active connection so apps reconnect immediately on the new interface. */
     fun closeAllConnections(): Boolean = request("DELETE", "/connections", null, 4000)
+
+    /** Reads one live sample from Mihomo's `/memory` stream and closes immediately. */
+    fun memoryInUseBytes(): Long {
+        var bytes = 0L
+        runCatching {
+            val c = open("/memory", "GET", 2500)
+            try {
+                if (c.responseCode in 200..299) {
+                    BufferedReader(InputStreamReader(c.inputStream)).use { r ->
+                        val line = r.readLine()
+                        if (!line.isNullOrBlank()) {
+                            bytes = JSONObject(line).optLong("inuse", 0L)
+                        }
+                    }
+                }
+            } finally {
+                runCatching { c.disconnect() }
+            }
+        }
+        return bytes
+    }
 
     /** Flushes mihomo's DNS cache (keeps fake-ip mappings intact so active sockets don't lose domains). */
     fun flushDnsCache(): Boolean = request("POST", "/cache/dns/flush", null, 4000)

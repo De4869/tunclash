@@ -130,6 +130,15 @@ class CoreManager(private val ctx: Context) {
 
     fun corePid(): String = RootShell.exec("cat $DIR/run/core.pid 2>/dev/null", 8).out.trim()
 
+    /**
+     * Real wall-clock start timestamp (ms) of the currently running Mihomo process,
+     * derived from `core.pid`'s mtime so uptime survives app restarts.
+     */
+    fun coreStartEpochMs(): Long {
+        val sec = RootShell.exec("stat -c %Y $DIR/run/core.pid 2>/dev/null", 8).out.trim().toLongOrNull()
+        return if (sec != null && sec > 1_000_000_000L) sec * 1000L else 0L
+    }
+
     fun tailLog(lines: Int = 200): String =
         RootShell.exec("tail -n " + lines + " $LOG 2>/dev/null", 10).out
 

@@ -58,6 +58,7 @@ class MihomoApiTest {
                                   }
                                 }
                             """.trimIndent()
+                            method == "GET" && path == "/memory" -> """{"inuse": 25165824, "oslimit": 0}""" + "\n"
                             method == "GET" && path.startsWith("/group/") -> """{"HK 01": 42, "JP 01": 85}"""
                             else -> ""
                         }
@@ -92,12 +93,16 @@ class MihomoApiTest {
 
     @Test
     fun closeConnectionsAndFlushDnsUseExpectedMethodsAndAuth() {
+        assertTrue(api.closeConnection("conn-42"))
         assertTrue(api.closeAllConnections())
         assertTrue(api.flushDnsCache())
+        assertEquals(25165824L, api.memoryInUseBytes())
         assertEquals(
             listOf(
+                "DELETE /connections/conn-42|Bearer unit-secret",
                 "DELETE /connections|Bearer unit-secret",
-                "POST /cache/dns/flush|Bearer unit-secret"
+                "POST /cache/dns/flush|Bearer unit-secret",
+                "GET /memory|Bearer unit-secret"
             ),
             requests.toList()
         )

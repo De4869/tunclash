@@ -9,9 +9,11 @@ import com.mihomo.tproxy.core.MihomoApi
 import com.mihomo.tproxy.core.NetworkMonitor
 import com.mihomo.tproxy.core.NetworkRecovery
 import com.mihomo.tproxy.core.RootShell
+import com.mihomo.tproxy.model.ConnectionsUiState
 import com.mihomo.tproxy.model.CoreUiState
 import com.mihomo.tproxy.model.GroupInfo
 import com.mihomo.tproxy.model.NodeInfo
+import com.mihomo.tproxy.model.OutboundIpState
 import com.mihomo.tproxy.model.PlatformResult
 import com.mihomo.tproxy.model.PlatformTarget
 import com.mihomo.tproxy.model.ProxiesUiState
@@ -19,6 +21,8 @@ import com.mihomo.tproxy.model.ProxySettings
 import com.mihomo.tproxy.model.TrafficSample
 import com.mihomo.tproxy.model.TrafficUiState
 import com.mihomo.tproxy.model.UpdateUiState
+import com.mihomo.tproxy.model.formatNetworkSwitchBanner
+import com.mihomo.tproxy.model.parseConnectionsSnapshot
 import com.mihomo.tproxy.model.resolvePauseState
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -82,6 +86,15 @@ class CoreRepository(
     private val _platformsState = MutableStateFlow<List<PlatformResult>>(emptyList())
     val platformsState: StateFlow<List<PlatformResult>> = _platformsState.asStateFlow()
 
+    private val _connectionsState = MutableStateFlow(ConnectionsUiState())
+    val connectionsState: StateFlow<ConnectionsUiState> = _connectionsState.asStateFlow()
+
+    private val _outboundIpState = MutableStateFlow(OutboundIpState())
+    val outboundIpState: StateFlow<OutboundIpState> = _outboundIpState.asStateFlow()
+
+    private val _testingNodes = MutableStateFlow<Set<String>>(emptySet())
+    val testingNodes: StateFlow<Set<String>> = _testingNodes.asStateFlow()
+
     private val _updateState = MutableStateFlow(UpdateUiState())
     val updateState: StateFlow<UpdateUiState> = _updateState.asStateFlow()
 
@@ -103,6 +116,7 @@ class CoreRepository(
     private var logJob: Job? = null
     private var logFlushJob: Job? = null
     private var pollJob: Job? = null
+    private var networkBannerJob: Job? = null
 
     private val networkMonitor = NetworkMonitor(app, scope) { snap ->
         handleNetworkSwitch(snap.transportLabel, snap.interfaceName)
@@ -187,6 +201,9 @@ class CoreRepository(
                 delay(3000)
                 if (!isForeground) break
                 refreshStatus(light = true)
+                if (_coreState.value.coreRunning) {
+                    refreshConnections()
+                }
                 tick++
                 if (tick % 2 == 0 && _coreState.value.coreRunning) refreshProxies()
             }
@@ -229,15 +246,24 @@ class CoreRepository(
         }
     }
 
+    fun dismissNetworkEvent() {
+        networkBannerJob?.cancel()
+        networkBannerJob = null
+        _coreState.update { it.copy(lastNetworkEvent = "") }
+    }
+
     private suspend fun handleNetworkSwitch(transportLabel: String, interfaceName: String) {
         if (!_coreState.value.coreRunning && api.version() == null) return
         val res = NetworkRecovery.recover(api, transportLabel, interfaceName)
         refreshProxies()
-        val secs = String.format(Locale.US, "%.1fs", res.elapsedMs / 1000.0)
-        val via = if (interfaceName.isNotBlank()) " · $interfaceName" else ""
-        val msg = "已切换至${transportLabel}${via}，已秒速重连 ($secs)"
+        refreshConnections()
+        val msg = formatNetworkSwitchBanner(transportLabel, res.elapsedMs)
         _coreState.update { it.copy(lastNetworkEvent = msg) }
-        emitMessage(msg)
+        networkBannerJob?.cancel()
+        networkBannerJob = scope.launch {
+            delay(3500L)
+            _coreState.update { if (it.lastNetworkEvent == msg) it.copy(lastNetworkEvent = "") else it }
+        }
     }
 
     fun refreshStatus(light: Boolean = false) {
@@ -250,26 +276,37 @@ class CoreRepository(
         if (settingsRepo.paused.value != paused) {
             settingsRepo.setPaused(paused)
         }
-        if (running && !_coreState.value.coreRunning) {
-            _coreState.update { it.copy(startedAt = System.currentTimeMillis()) }
+        val wasRunning = _coreState.value.coreRunning
+        val startedAt = when {
+            !running -> 0L
+            _coreState.value.startedAt > 0L -> _coreState.value.startedAt
+            else -> core.coreStartEpochMs().takeIf { it > 0L } ?: System.currentTimeMillis()
+        }
+        if (running && !wasRunning) {
             if (isForeground) startStreams()
             refreshProxies()
+            refreshConnections()
         }
         if (!running) {
             trafficJob?.cancel(); trafficJob = null
             logJob?.cancel(); logJob = null
             logFlushJob?.cancel(); logFlushJob = null
             _trafficState.update { it.copy(upSpeed = 0L, downSpeed = 0L) }
+            _connectionsState.value = ConnectionsUiState()
         }
         _coreState.update {
             it.copy(
                 coreRunning = running,
                 version = version,
                 mode = effectiveMode,
-                paused = paused
+                paused = paused,
+                startedAt = startedAt
             )
         }
-        if (!light && running) refreshProxies()
+        if (!light && running) {
+            refreshProxies()
+            refreshConnections()
+        }
     }
 
     fun refreshAll() {
@@ -362,10 +399,13 @@ class CoreRepository(
             core.stop()
             _trafficState.update { it.copy(upSpeed = 0L, downSpeed = 0L) }
             _proxiesState.value = ProxiesUiState()
+            _connectionsState.value = ConnectionsUiState()
             _coreState.update {
                 it.copy(
                     coreRunning = false,
                     paused = false,
+                    startedAt = 0L,
+                    lastNetworkEvent = "",
                     mode = settingsRepo.settings.value.mode
                 )
             }
@@ -510,16 +550,20 @@ class CoreRepository(
     }
 
     fun speedTestAll() {
+        val group = _proxiesState.value.groups.firstOrNull { it.name == ConfigComposer.TARGET }
+            ?: _proxiesState.value.groups.firstOrNull { it.type == "Selector" }
+        if (group == null) {
+            emitMessage("还没有可测速的策略组")
+            return
+        }
+        speedTestGroup(group.name, autoSelectBest = true)
+    }
+
+    fun speedTestGroup(groupName: String, autoSelectBest: Boolean = false) {
         scope.launch {
             _coreState.update { it.copy(busy = true) }
             try {
-                val group = _proxiesState.value.groups.firstOrNull { it.name == ConfigComposer.TARGET }
-                    ?: _proxiesState.value.groups.firstOrNull { it.type == "Selector" }
-                if (group == null) {
-                    emitMessage("还没有可测速的策略组")
-                    return@launch
-                }
-                val res = api.groupDelay(group.name, timeoutMs = 3000)
+                val res = api.groupDelay(groupName, timeoutMs = 3000)
                 if (res == null) {
                     emitMessage("测速失败，请确认内核在运行")
                     return@launch
@@ -536,13 +580,17 @@ class CoreRepository(
                         if (d == null) n else n.copy(delay = d, alive = d > 0)
                     })
                 }
-                val best = delays.filter { it.value > 0 && !ConfigComposer.isJunkNode(it.key) }
-                    .minByOrNull { it.value }
+                val aliveDelays = delays.filter { it.value > 0 && !ConfigComposer.isJunkNode(it.key) }
+                val best = aliveDelays.minByOrNull { it.value }
                 if (best != null) {
-                    api.select(group.name, best.key)
-                    delay(200)
-                    refreshProxies()
-                    emitMessage("已自动选择最快节点：${best.key} · ${best.value}ms")
+                    if (autoSelectBest) {
+                        api.select(groupName, best.key)
+                        delay(200)
+                        refreshProxies()
+                        emitMessage("已自动选择最快节点：${best.key} · ${best.value}ms")
+                    } else {
+                        emitMessage("测速完成：${aliveDelays.size} 个可用 · 最快 ${best.value}ms")
+                    }
                 } else {
                     emitMessage("全部节点超时，请检查订阅或网络")
                 }
@@ -551,6 +599,128 @@ class CoreRepository(
             }
         }
     }
+
+    fun testSingleNode(nodeName: String) {
+        if (nodeName.isBlank() || nodeName in _testingNodes.value) return
+        scope.launch {
+            _testingNodes.update { it + nodeName }
+            try {
+                val d = api.delay(nodeName, timeoutMs = 3000)
+                _proxiesState.update { st ->
+                    st.copy(nodes = st.nodes.map { n ->
+                        if (n.name == nodeName) n.copy(delay = d, alive = d > 0) else n
+                    })
+                }
+                if (d > 0) emitMessage("$nodeName · ${d}ms") else emitMessage("$nodeName 超时")
+            } finally {
+                _testingNodes.update { it - nodeName }
+            }
+        }
+    }
+
+    fun refreshConnections() {
+        val j = api.connections() ?: return
+        val fallbackMem = if (j.optLong("memory", 0L) > 0L) 0L else {
+            _connectionsState.value.memoryBytes.takeIf { it > 0L } ?: api.memoryInUseBytes()
+        }
+        _connectionsState.value = parseConnectionsSnapshot(j, fallbackMem)
+    }
+
+    fun closeConnection(id: String) {
+        scope.launch {
+            if (api.closeConnection(id)) {
+                refreshConnections()
+                emitMessage("已断开连接")
+            }
+        }
+    }
+
+    fun closeAllConnections() {
+        scope.launch {
+            if (api.closeAllConnections()) {
+                refreshConnections()
+                emitMessage("已断开全部活跃连接")
+            }
+        }
+    }
+
+    fun checkOutboundIp() {
+        if (!_coreState.value.coreRunning) {
+            _outboundIpState.value = OutboundIpState(error = "代理未运行")
+            return
+        }
+        scope.launch {
+            _outboundIpState.update { it.copy(loading = true, error = "") }
+            val proxy = Proxy(Proxy.Type.HTTP, InetSocketAddress("127.0.0.1", 7890))
+            val result = fetchOutboundIpVia(proxy)
+            _outboundIpState.value = result
+        }
+    }
+
+    private fun fetchOutboundIpVia(proxy: Proxy): OutboundIpState {
+        // Provider 1: ip.sb (fast, clean JSON with ASN & ISP)
+        fetchJson("https://api.ip.sb/geoip", proxy)?.let { j ->
+            val ip = j.optString("ip")
+            if (ip.isNotBlank()) {
+                return OutboundIpState(
+                    ip = ip,
+                    countryCode = j.optString("country_code").uppercase(Locale.US),
+                    country = j.optString("country"),
+                    city = j.optString("city"),
+                    isp = j.optString("isp").ifBlank { j.optString("organization") },
+                    asn = j.optInt("asn", 0).let { if (it > 0) "AS$it" else "" }
+                )
+            }
+        }
+        // Provider 2: ipwho.is
+        fetchJson("https://ipwho.is/", proxy)?.let { j ->
+            val ip = j.optString("ip")
+            if (ip.isNotBlank() && j.optBoolean("success", true)) {
+                val conn = j.optJSONObject("connection")
+                return OutboundIpState(
+                    ip = ip,
+                    countryCode = j.optString("country_code").uppercase(Locale.US),
+                    country = j.optString("country"),
+                    city = j.optString("city"),
+                    isp = conn?.optString("isp").orEmpty().ifBlank { conn?.optString("org").orEmpty() },
+                    asn = conn?.optInt("asn", 0)?.let { if (it > 0) "AS$it" else "" }.orEmpty()
+                )
+            }
+        }
+        // Provider 3: ipinfo.io
+        fetchJson("https://ipinfo.io/json", proxy)?.let { j ->
+            val ip = j.optString("ip")
+            if (ip.isNotBlank()) {
+                val org = j.optString("org")
+                val asn = org.substringBefore(" ", "").takeIf { it.startsWith("AS") }.orEmpty()
+                val isp = if (asn.isNotEmpty()) org.removePrefix(asn).trim() else org
+                return OutboundIpState(
+                    ip = ip,
+                    countryCode = j.optString("country").uppercase(Locale.US),
+                    country = j.optString("country"),
+                    city = j.optString("city"),
+                    isp = isp,
+                    asn = asn
+                )
+            }
+        }
+        return OutboundIpState(error = "出口 IP 探测失败，请检查当前节点连通性")
+    }
+
+    private fun fetchJson(url: String, proxy: Proxy): JSONObject? = runCatching {
+        val c = URL(url).openConnection(proxy) as HttpURLConnection
+        c.connectTimeout = 5000
+        c.readTimeout = 6000
+        c.setRequestProperty("User-Agent", "TunClash/${BuildConfig.VERSION_NAME}")
+        c.setRequestProperty("Accept", "application/json")
+        try {
+            if (c.responseCode !in 200..299) return null
+            val text = c.inputStream.bufferedReader().readText()
+            JSONObject(text)
+        } finally {
+            c.disconnect()
+        }
+    }.getOrNull()
 
     fun testPlatforms() {
         scope.launch {
