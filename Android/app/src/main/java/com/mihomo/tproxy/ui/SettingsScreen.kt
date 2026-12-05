@@ -1,10 +1,12 @@
 package com.mihomo.tproxy.ui
 
+import android.os.Build
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -13,17 +15,39 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.ChevronRight
+import androidx.compose.material.icons.rounded.Apps
+import androidx.compose.material.icons.rounded.Block
+import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.Dns
+import androidx.compose.material.icons.rounded.FilterAlt
+import androidx.compose.material.icons.rounded.Info
+import androidx.compose.material.icons.rounded.Layers
+import androidx.compose.material.icons.rounded.Memory
+import androidx.compose.material.icons.rounded.Palette
+import androidx.compose.material.icons.rounded.PowerSettingsNew
+import androidx.compose.material.icons.rounded.RestartAlt
+import androidx.compose.material.icons.rounded.Route
+import androidx.compose.material.icons.rounded.Security
+import androidx.compose.material.icons.rounded.SystemUpdate
+import androidx.compose.material.icons.rounded.Terminal
+import androidx.compose.material.icons.rounded.Tune
+import androidx.compose.material.icons.rounded.Update
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
 import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.ripple
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -31,12 +55,14 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.mihomo.tproxy.BuildConfig
 import com.mihomo.tproxy.vm.SettingsViewModel
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
 @Composable
 fun SettingsScreen(
@@ -47,411 +73,508 @@ fun SettingsScreen(
     val s by vm.settings.collectAsStateWithLifecycle()
     val core by vm.coreState.collectAsStateWithLifecycle()
     val update by vm.updateState.collectAsStateWithLifecycle()
+
     var dialog by remember { mutableStateOf<String?>(null) }
     var showAppUpdate by remember { mutableStateOf(false) }
     var showIpv6Warning by remember { mutableStateOf(false) }
     var showTlsWarning by remember { mutableStateOf(false) }
-    val uriHandler = androidx.compose.ui.platform.LocalUriHandler.current
+    val uriHandler = LocalUriHandler.current
+    val cs = MaterialTheme.colorScheme
+    val status = LocalStatusColors.current
 
-    androidx.compose.runtime.LaunchedEffect(update.appUpdateVersion) {
+    LaunchedEffect(update.appUpdateVersion) {
         if (update.appUpdateVersion.isNotBlank()) showAppUpdate = true
     }
 
     Column(
-        Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 20.dp)
+        modifier = Modifier
+            .fillMaxWidth()
+            .verticalScroll(rememberScrollState())
+            .padding(horizontal = 20.dp)
     ) {
-        Spacer(Modifier.height(14.dp))
-        Text("设置", color = Palette.text, fontSize = 24.sp, fontWeight = FontWeight.Bold)
-        Text("分流 · DNS · 内核 · 自启", color = Palette.textFaint, fontSize = 11.5.sp)
+        Spacer(Modifier.height(12.dp))
+        Text("设置", style = MaterialTheme.typography.headlineMedium, color = cs.onSurface)
+        Text("外观 · 分流 · 网络 · 内核", style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
 
-        Spacer(Modifier.height(16.dp))
-        SectionLabel("外观")
-        GlassCard(Modifier.fillMaxWidth()) {
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                ThemeChip("跟随系统", s.themeMode == "system", Modifier.weight(1f)) { vm.setTheme("system") }
-                ThemeChip("深色", s.themeMode == "dark", Modifier.weight(1f)) { vm.setTheme("dark") }
-                ThemeChip("浅色", s.themeMode == "light", Modifier.weight(1f)) { vm.setTheme("light") }
+        SectionHeader("外观")
+        ExpressiveListGroup {
+            Surface(
+                modifier = Modifier.fillMaxWidth(),
+                shape = expressiveItemShape(
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) ExpressiveItemPosition.FIRST
+                    else ExpressiveItemPosition.SINGLE
+                ),
+                color = cs.surfaceContainerLow
+            ) {
+                Column(Modifier.padding(16.dp)) {
+                    Text("深浅外观", style = MaterialTheme.typography.titleMedium, color = cs.onSurface)
+                    Spacer(Modifier.height(10.dp))
+                    ConnectedThemeSelector(selected = s.themeMode, onSelect = { vm.setTheme(it) })
+                }
             }
-        }
-
-        Spacer(Modifier.height(16.dp))
-        SectionLabel("代理")
-        GlassCard(Modifier.fillMaxWidth()) {
-            Column {
-                SettingRow("默认模式", modeLabel(s.mode)) {
-                    Text(modeLabel(s.mode), color = Palette.primary, fontSize = 12.5.sp)
-                }
-                Divider()
-                SettingRow("分流规则", ruleLabel(s.rulePreset), onClick = { dialog = "rule" })
-                Divider()
-                SettingRow(
-                    "聚合节点过滤",
-                    if (s.mergeFilter.isBlank()) "不过滤（整合全部节点）" else "排除：" + s.mergeFilter,
-                    onClick = { dialog = "mergefilter" }
-                )
-                Divider()
-                SettingRow("分应用代理", if (!s.perAppEnabled) "关闭" else (if (s.perAppWhitelist) "白名单 " else "黑名单 ") + s.perAppPackages.size + " 个应用") {
-                    Switch(
-                        checked = s.perAppEnabled,
-                        onCheckedChange = { vm.applySettings(s.copy(perAppEnabled = it)) },
-                        colors = switchColors()
-                    )
-                }
-                if (s.perAppEnabled) {
-                    Divider()
-                    SettingRow("管理应用", "选择需要" + (if (s.perAppWhitelist) "代理" else "直连") + "的应用", onClick = onOpenApps)
-                    Divider()
-                    SettingRow("名单模式", if (s.perAppWhitelist) "白名单（仅选中走代理）" else "黑名单（选中直连）") {
-                        Switch(
-                            checked = s.perAppWhitelist,
-                            onCheckedChange = { vm.applySettings(s.copy(perAppWhitelist = it)) },
-                            colors = switchColors()
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                ExpressiveListItem(
+                    title = "壁纸动态取色",
+                    subtitle = if (s.dynamicColor) "已开启 · 随系统壁纸自动生成色调" else "使用 TunClash 矿石青灰配色",
+                    leadingIcon = Icons.Rounded.Palette,
+                    position = ExpressiveItemPosition.LAST,
+                    trailing = {
+                        ExpressiveSwitch(
+                            checked = s.dynamicColor,
+                            onCheckedChange = { vm.setDynamicColor(it) }
                         )
                     }
-                }
-            }
-        }
-
-        Spacer(Modifier.height(16.dp))
-        SectionLabel("网络")
-        GlassCard(Modifier.fillMaxWidth()) {
-            Column {
-                SettingRow("广告拦截", if (s.adBlock) "已开启 · 内置 GEOSITE + " + s.adSources.size + " 个在线规则" else "拦截常见广告与追踪域名") {
-                    Switch(checked = s.adBlock, onCheckedChange = { vm.applySettings(s.copy(adBlock = it)) }, colors = switchColors())
-                }
-                if (s.adBlock) {
-                    Divider()
-                    val total = s.adSources.filter { it.count > 0 }.sumOf { it.count }
-                    val last = s.adSources.maxOfOrNull { it.updatedAt } ?: 0L
-                    SettingRow(
-                        "在线规则源",
-                        if (s.adSources.isEmpty()) "未添加（仅用内置规则）"
-                        else s.adSources.size.toString() + " 个源 · " + total + " 条规则",
-                        onClick = { dialog = "ads" }
-                    )
-                    Divider()
-                    SettingRow("立即更新规则", "上次更新 " + fmtTime(last), onClick = { vm.updateAdRules() })
-                    Divider()
-                    SettingRow("规则自动更新", "每 " + s.adUpdateHours + " 小时", onClick = { dialog = "adint" })
-                }
-                Divider()
-                SettingRow("DNS", dnsLabel(s.dnsPreset), onClick = { dialog = "dns" })
-                Divider()
-                SettingRow("IPv6", if (s.ipv6) "已开启 · 需节点支持 IPv6，否则可能影响 Google 下载" else "已关闭 · 应用 IPv6 在核心里拒绝，不影响电话") {
-                    Switch(
-                        checked = s.ipv6,
-                        onCheckedChange = { on ->
-                            if (on) showIpv6Warning = true else vm.applySettings(s.copy(ipv6 = false))
-                        },
-                        colors = switchColors()
-                    )
-                }
-                Divider()
-                SettingRow("TUN 栈", s.tunStack, onClick = { dialog = "stack" })
-                Divider()
-                SettingRow("MTU", s.mtu.toString(), onClick = { dialog = "mtu" })
-                Divider()
-                SettingRow(
-                    "跳过订阅证书校验",
-                    if (s.skipTlsVerify) "已开启 · 不校验证书（仅订阅下载）"
-                    else "校验证书（推荐）· 自签名/内网订阅可开启"
-                ) {
-                    Switch(
-                        checked = s.skipTlsVerify,
-                        onCheckedChange = { on -> if (on) showTlsWarning = true else vm.setSkipTlsVerify(false) },
-                        colors = switchColors()
-                    )
-                }
-            }
-        }
-
-        Spacer(Modifier.height(16.dp))
-        SectionLabel("内核")
-        GlassCard(Modifier.fillMaxWidth()) {
-            Column {
-                SettingRow("状态", if (core.coreRunning) "运行中 · " + core.version else "未运行") {
-                    Pill(if (core.coreRunning) "RUNNING" else "STOPPED", if (core.coreRunning) Palette.ok else Palette.textFaint)
-                }
-                Divider()
-                SettingRow("检查更新", "当前内核 " + (core.version.ifBlank { vm.bundledCoreVersion }), onClick = { vm.checkCoreUpdate() })
-                if (update.coreUpdateVersion.isNotBlank()) {
-                    Divider()
-                    SettingRow(
-                        "发现新内核 " + update.coreUpdateVersion,
-                        if (update.updatingCore) "下载并安装中 " + update.coreUpdateProgress + "%" else "点击立即更新（走当前代理下载）",
-                        onClick = { if (!update.updatingCore) vm.updateCore() }
-                    )
-                }
-                Divider()
-                SettingRow("日志等级", s.logLevel, onClick = { dialog = "log" })
-                Divider()
-                SettingRow("查看内核日志", "实时输出", onClick = onOpenLogs)
-                Divider()
-                SettingRow("开机自启", "开机后延迟启动内核") {
-                    Switch(checked = s.bootStart, onCheckedChange = { vm.setBootStart(it) }, colors = switchColors())
-                }
-                Divider()
-                SettingRow("重启内核", "重新加载并重启 mihomo", onClick = { vm.restartCore() })
-                Divider()
-                SettingRow("停止内核", "停止后网络恢复直连", onClick = { vm.stopCore() })
-            }
-        }
-
-        Spacer(Modifier.height(16.dp))
-        SectionLabel("关于")
-        GlassCard(Modifier.fillMaxWidth(), padding = 14) {
-            Column {
-                SettingRow("TunClash", "v" + com.mihomo.tproxy.BuildConfig.VERSION_NAME, onClick = {}, vertical = 10)
-                Divider()
-                SettingRow("项目地址", "github.com/De4869/tunclash", onClick = {
-                    runCatching { uriHandler.openUri("https://github.com/De4869/tunclash") }
-                }, vertical = 10)
-                Divider()
-                SettingRow(
-                    "检查更新",
-                    when {
-                        update.appUpdateVersion.isNotBlank() -> "发现新版本 v" + update.appUpdateVersion
-                        update.appUpdateLatest.isNotBlank() -> "已是最新版本 v" + update.appUpdateLatest
-                        update.appUpdateError.isNotBlank() -> update.appUpdateError
-                        else -> "检查 App 是否有新版本"
-                    },
-                    onClick = {
-                        if (update.appUpdateVersion.isNotBlank()) showAppUpdate = true else vm.checkAppUpdate()
-                    },
-                    vertical = 8
                 )
             }
         }
 
-        Spacer(Modifier.height(110.dp))
+        SectionHeader("代理")
+        ExpressiveListGroup {
+            ExpressiveListItem(
+                title = "默认模式",
+                subtitle = modeLabel(s.mode),
+                leadingIcon = Icons.Rounded.Tune,
+                position = ExpressiveItemPosition.FIRST,
+                trailing = {
+                    TonalBadge(modeLabel(s.mode))
+                }
+            )
+            ExpressiveListItem(
+                title = "分流规则",
+                subtitle = ruleLabel(s.rulePreset),
+                leadingIcon = Icons.Rounded.Route,
+                position = ExpressiveItemPosition.MIDDLE,
+                onClick = { dialog = "rule" }
+            )
+            ExpressiveListItem(
+                title = "聚合节点过滤",
+                subtitle = if (s.mergeFilter.isBlank()) "不过滤（整合全部节点）" else "排除：${s.mergeFilter}",
+                leadingIcon = Icons.Rounded.FilterAlt,
+                position = ExpressiveItemPosition.MIDDLE,
+                onClick = { dialog = "mergefilter" }
+            )
+            ExpressiveListItem(
+                title = "分应用代理",
+                subtitle = if (!s.perAppEnabled) "关闭"
+                else (if (s.perAppWhitelist) "白名单 " else "黑名单 ") + "${s.perAppPackages.size} 个应用",
+                leadingIcon = Icons.Rounded.Apps,
+                position = if (s.perAppEnabled) ExpressiveItemPosition.MIDDLE else ExpressiveItemPosition.LAST,
+                trailing = {
+                    ExpressiveSwitch(
+                        checked = s.perAppEnabled,
+                        onCheckedChange = { vm.applySettings(s.copy(perAppEnabled = it)) }
+                    )
+                }
+            )
+            if (s.perAppEnabled) {
+                ExpressiveListItem(
+                    title = "管理应用",
+                    subtitle = "选择需要" + (if (s.perAppWhitelist) "走代理" else "直连") + "的应用",
+                    position = ExpressiveItemPosition.MIDDLE,
+                    onClick = onOpenApps
+                )
+                ExpressiveListItem(
+                    title = "白名单模式",
+                    subtitle = if (s.perAppWhitelist) "仅选中应用进入隧道并按规则分流" else "黑名单：选中应用绕过代理",
+                    position = ExpressiveItemPosition.LAST,
+                    trailing = {
+                        ExpressiveSwitch(
+                            checked = s.perAppWhitelist,
+                            onCheckedChange = { vm.applySettings(s.copy(perAppWhitelist = it)) }
+                        )
+                    }
+                )
+            }
+        }
+
+        SectionHeader("网络")
+        ExpressiveListGroup {
+            ExpressiveListItem(
+                title = "广告拦截",
+                subtitle = if (s.adBlock) "内置 GEOSITE + ${s.adSources.size} 个在线规则" else "拦截常见广告与追踪域名",
+                leadingIcon = Icons.Rounded.Block,
+                position = ExpressiveItemPosition.FIRST,
+                trailing = {
+                    ExpressiveSwitch(
+                        checked = s.adBlock,
+                        onCheckedChange = { vm.applySettings(s.copy(adBlock = it)) }
+                    )
+                }
+            )
+            if (s.adBlock) {
+                val total = s.adSources.filter { it.count > 0 }.sumOf { it.count }
+                val last = s.adSources.maxOfOrNull { it.updatedAt } ?: 0L
+                ExpressiveListItem(
+                    title = "在线规则源",
+                    subtitle = if (s.adSources.isEmpty()) "未添加（仅用内置规则）" else "${s.adSources.size} 个源 · $total 条规则",
+                    position = ExpressiveItemPosition.MIDDLE,
+                    onClick = { dialog = "ads" }
+                )
+                ExpressiveListItem(
+                    title = "立即更新规则",
+                    subtitle = "上次更新 ${fmtTime(last)}",
+                    position = ExpressiveItemPosition.MIDDLE,
+                    onClick = { vm.updateAdRules() }
+                )
+                ExpressiveListItem(
+                    title = "规则自动更新",
+                    subtitle = "每 ${s.adUpdateHours} 小时",
+                    position = ExpressiveItemPosition.MIDDLE,
+                    onClick = { dialog = "adint" }
+                )
+            }
+            ExpressiveListItem(
+                title = "DNS 服务器",
+                subtitle = dnsLabel(s.dnsPreset),
+                leadingIcon = Icons.Rounded.Dns,
+                position = ExpressiveItemPosition.MIDDLE,
+                onClick = { dialog = "dns" }
+            )
+            ExpressiveListItem(
+                title = "IPv6 代理",
+                subtitle = if (s.ipv6) "已开启 · 需节点支持 IPv6" else "已关闭 · 隧道内拒绝 IPv6，不影响电话",
+                position = ExpressiveItemPosition.MIDDLE,
+                trailing = {
+                    ExpressiveSwitch(
+                        checked = s.ipv6,
+                        onCheckedChange = { on -> if (on) showIpv6Warning = true else vm.applySettings(s.copy(ipv6 = false)) }
+                    )
+                }
+            )
+            ExpressiveListItem(
+                title = "TUN 协议栈",
+                subtitle = s.tunStack,
+                leadingIcon = Icons.Rounded.Layers,
+                position = ExpressiveItemPosition.MIDDLE,
+                onClick = { dialog = "stack" }
+            )
+            ExpressiveListItem(
+                title = "MTU",
+                subtitle = s.mtu.toString(),
+                position = ExpressiveItemPosition.MIDDLE,
+                onClick = { dialog = "mtu" }
+            )
+            ExpressiveListItem(
+                title = "跳过订阅证书校验",
+                subtitle = if (s.skipTlsVerify) "已开启 · 仅影响订阅下载" else "校验证书（推荐）",
+                leadingIcon = Icons.Rounded.Security,
+                position = ExpressiveItemPosition.LAST,
+                trailing = {
+                    ExpressiveSwitch(
+                        checked = s.skipTlsVerify,
+                        onCheckedChange = { on -> if (on) showTlsWarning = true else vm.setSkipTlsVerify(false) }
+                    )
+                }
+            )
+        }
+
+        SectionHeader("内核")
+        ExpressiveListGroup {
+            ExpressiveListItem(
+                title = "内核状态",
+                subtitle = if (core.coreRunning) "运行中 · ${core.version}" else "未运行",
+                leadingIcon = Icons.Rounded.Memory,
+                position = ExpressiveItemPosition.FIRST,
+                trailing = {
+                    TonalBadge(
+                        text = if (core.coreRunning) "RUNNING" else "STOPPED",
+                        containerColor = if (core.coreRunning) status.okContainer else cs.surfaceContainerHighest,
+                        contentColor = if (core.coreRunning) status.onOkContainer else cs.onSurfaceVariant
+                    )
+                }
+            )
+            ExpressiveListItem(
+                title = "检查内核更新",
+                subtitle = "当前版本 ${core.version.ifBlank { vm.bundledCoreVersion }}",
+                leadingIcon = Icons.Rounded.Update,
+                position = ExpressiveItemPosition.MIDDLE,
+                onClick = { vm.checkCoreUpdate() }
+            )
+            if (update.coreUpdateVersion.isNotBlank()) {
+                ExpressiveListItem(
+                    title = "更新至 ${update.coreUpdateVersion}",
+                    subtitle = if (update.updatingCore) "下载并安装中 ${update.coreUpdateProgress}%" else "点击立即更新（经当前代理下载）",
+                    position = ExpressiveItemPosition.MIDDLE,
+                    onClick = { if (!update.updatingCore) vm.updateCore() }
+                )
+            }
+            ExpressiveListItem(
+                title = "日志等级",
+                subtitle = s.logLevel,
+                position = ExpressiveItemPosition.MIDDLE,
+                onClick = { dialog = "log" }
+            )
+            ExpressiveListItem(
+                title = "实时内核日志",
+                subtitle = "查看连接与分流输出",
+                leadingIcon = Icons.Rounded.Terminal,
+                position = ExpressiveItemPosition.MIDDLE,
+                onClick = onOpenLogs
+            )
+            ExpressiveListItem(
+                title = "开机自启",
+                subtitle = "设备启动完成后自动拉起内核",
+                position = ExpressiveItemPosition.MIDDLE,
+                trailing = {
+                    ExpressiveSwitch(
+                        checked = s.bootStart,
+                        onCheckedChange = { vm.setBootStart(it) }
+                    )
+                }
+            )
+            ExpressiveListItem(
+                title = "重启内核",
+                subtitle = "重新生成配置并重启 mihomo",
+                leadingIcon = Icons.Rounded.RestartAlt,
+                position = ExpressiveItemPosition.MIDDLE,
+                onClick = { vm.restartCore() }
+            )
+            ExpressiveListItem(
+                title = "停止内核",
+                subtitle = "停止透明代理，恢复直连",
+                leadingIcon = Icons.Rounded.PowerSettingsNew,
+                position = ExpressiveItemPosition.LAST,
+                danger = true,
+                onClick = { vm.stopCore() }
+            )
+        }
+
+        SectionHeader("关于")
+        ExpressiveListGroup {
+            ExpressiveListItem(
+                title = "TunClash",
+                subtitle = "v${BuildConfig.VERSION_NAME}",
+                leadingIcon = Icons.Rounded.Info,
+                position = ExpressiveItemPosition.FIRST
+            )
+            ExpressiveListItem(
+                title = "开源仓库",
+                subtitle = "github.com/De4869/tunclash",
+                position = ExpressiveItemPosition.MIDDLE,
+                onClick = { runCatching { uriHandler.openUri("https://github.com/De4869/tunclash") } }
+            )
+            ExpressiveListItem(
+                title = "检查应用更新",
+                subtitle = when {
+                    update.appUpdateVersion.isNotBlank() -> "发现新版本 v${update.appUpdateVersion}"
+                    update.appUpdateLatest.isNotBlank() -> "已是最新版本 v${update.appUpdateLatest}"
+                    update.appUpdateError.isNotBlank() -> update.appUpdateError
+                    else -> "检查 GitHub Releases"
+                },
+                leadingIcon = Icons.Rounded.SystemUpdate,
+                position = ExpressiveItemPosition.LAST,
+                onClick = {
+                    if (update.appUpdateVersion.isNotBlank()) showAppUpdate = true else vm.checkAppUpdate()
+                }
+            )
+        }
+
+        Spacer(Modifier.height(24.dp))
     }
 
     if (showIpv6Warning) {
-        androidx.compose.material3.AlertDialog(
+        AlertDialog(
             onDismissRequest = { showIpv6Warning = false },
-            containerColor = Palette.bg2,
-            title = { Text("开启 IPv6？", color = Palette.text, fontSize = 16.sp, fontWeight = FontWeight.SemiBold) },
+            title = { Text("开启 IPv6？") },
             text = {
                 Text(
-                    "开启后 IPv6 流量会进入隧道、经代理转发，需要当前节点支持 IPv6。\n\n" +
-                        "⚠️ 节点不支持 IPv6 时：Google Play 等应用可能无法下载/更新（一直停在等待中），" +
-                        "部分 IPv6 站点也会连接失败；IPv4 一般会回退，但下载类应用回退较慢。\n\n" +
-                        "⚠️ 还可能出现真实 IPv6 地址泄漏。\n\n" +
-                        "不确定节点是否支持时，建议保持关闭——日常上网与下载不受影响。",
-                    color = Palette.textDim, fontSize = 12.sp, lineHeight = 18.sp
+                    "开启后 IPv6 流量会经代理转发，需要当前节点支持 IPv6。\n\n" +
+                        "节点不支持 IPv6 时，部分下载应用可能回退较慢，也可能暴露真实 IPv6 地址。不确定时建议保持关闭。",
+                    style = MaterialTheme.typography.bodyMedium
                 )
             },
             confirmButton = {
-                Text("仍然开启", color = Palette.primary, fontWeight = FontWeight.SemiBold,
-                    modifier = Modifier.clickableNoRipple {
-                        showIpv6Warning = false
-                        vm.applySettings(s.copy(ipv6 = true))
-                    }.padding(8.dp))
+                Button(onClick = {
+                    showIpv6Warning = false
+                    vm.applySettings(s.copy(ipv6 = true))
+                }) { Text("仍然开启") }
             },
             dismissButton = {
-                Text("保持关闭", color = Palette.textDim,
-                    modifier = Modifier.clickableNoRipple { showIpv6Warning = false }.padding(8.dp))
+                TextButton(onClick = { showIpv6Warning = false }) { Text("保持关闭") }
             }
         )
     }
 
     if (showTlsWarning) {
-        androidx.compose.material3.AlertDialog(
+        AlertDialog(
             onDismissRequest = { showTlsWarning = false },
-            containerColor = Palette.bg2,
-            title = { Text("跳过证书校验？", color = Palette.text, fontSize = 16.sp, fontWeight = FontWeight.SemiBold) },
+            title = { Text("跳过证书校验？") },
             text = {
                 Text(
-                    "开启后，下载订阅时不再校验证书，可连接使用自签名证书或内网 HTTPS 的服务器。\n\n" +
-                        "⚠️ 这会降低安全性：对订阅服务器的身份不再有任何保证，可能被中间人篡改配置。\n\n" +
-                        "仅在你信任订阅服务器时开启；普通公网订阅建议保持关闭。",
-                    color = Palette.textDim, fontSize = 12.sp, lineHeight = 18.sp
+                    "开启后下载订阅时不再校验 HTTPS 证书，适用于自签名或内网订阅，但存在中间人篡改风险。",
+                    style = MaterialTheme.typography.bodyMedium
                 )
             },
             confirmButton = {
-                Text("仍然开启", color = Palette.primary, fontWeight = FontWeight.SemiBold,
-                    modifier = Modifier.clickableNoRipple {
-                        showTlsWarning = false
-                        vm.setSkipTlsVerify(true)
-                    }.padding(8.dp))
+                Button(onClick = {
+                    showTlsWarning = false
+                    vm.setSkipTlsVerify(true)
+                }) { Text("仍然开启") }
             },
             dismissButton = {
-                Text("取消", color = Palette.textDim,
-                    modifier = Modifier.clickableNoRipple { showTlsWarning = false }.padding(8.dp))
+                TextButton(onClick = { showTlsWarning = false }) { Text("取消") }
             }
         )
     }
 
     if (showAppUpdate && update.appUpdateVersion.isNotBlank()) {
-        androidx.compose.material3.AlertDialog(
+        AlertDialog(
             onDismissRequest = { showAppUpdate = false; vm.dismissAppUpdate() },
-            containerColor = Palette.bg2,
-            title = {
-                Text("发现新版本 v" + update.appUpdateVersion, color = Palette.text, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
-            },
+            title = { Text("发现新版本 v${update.appUpdateVersion}") },
             text = {
                 Column(Modifier.heightIn(max = 360.dp).verticalScroll(rememberScrollState())) {
                     Text(
-                        if (update.appUpdateNotes.isBlank()) "暂无更新说明" else update.appUpdateNotes,
-                        color = Palette.textDim,
-                        fontSize = 12.sp,
-                        lineHeight = 18.sp
+                        update.appUpdateNotes.ifBlank { "暂无更新说明" },
+                        style = MaterialTheme.typography.bodyMedium
                     )
                 }
             },
             confirmButton = {
-                Text(
-                    "下载更新",
-                    color = Palette.primary,
-                    fontWeight = FontWeight.SemiBold,
-                    modifier = Modifier.clickableNoRipple {
-                        runCatching {
-                            uriHandler.openUri(
-                                update.appUpdateUrl.ifBlank { "https://github.com/De4869/tunclash/releases/latest" }
-                            )
-                        }
-                        showAppUpdate = false
-                        vm.dismissAppUpdate()
-                    }.padding(8.dp)
-                )
-            },
-            dismissButton = {
-                Text("稍后", color = Palette.textDim, modifier = Modifier.clickableNoRipple {
+                Button(onClick = {
+                    runCatching {
+                        uriHandler.openUri(
+                            update.appUpdateUrl.ifBlank { "https://github.com/De4869/tunclash/releases/latest" }
+                        )
+                    }
                     showAppUpdate = false
                     vm.dismissAppUpdate()
-                }.padding(8.dp))
+                }) { Text("下载更新") }
+            },
+            dismissButton = {
+                TextButton(onClick = {
+                    showAppUpdate = false
+                    vm.dismissAppUpdate()
+                }) { Text("稍后") }
             }
         )
     }
 
     if (dialog == "mergefilter") {
-        com.mihomo.tproxy.ui.MergeFilterDialog(s.mergeFilter, { dialog = null }) { v ->
+        MergeFilterDialog(s.mergeFilter, { dialog = null }) { v ->
             vm.applySettings(s.copy(mergeFilter = v))
             dialog = null
         }
     }
 
     if (dialog == "ads") {
-        com.mihomo.tproxy.ui.AdSourcesDialog(s, vm) { dialog = null }
+        AdSourcesDialog(s, vm) { dialog = null }
     }
 
     when (dialog) {
         "rule" -> ChoiceDialog(
-            "分流规则", listOf(
+            "分流规则",
+            listOf(
                 "smart" to "智能分流（国内直连 / 国外代理）",
                 "global" to "全局代理",
                 "direct" to "全局直连"
-            ), s.rulePreset, { dialog = null }
+            ),
+            s.rulePreset,
+            { dialog = null }
         ) { vm.applySettings(s.copy(rulePreset = it)) }
 
         "adint" -> ChoiceDialog(
-            "规则自动更新", listOf(
+            "规则自动更新",
+            listOf(
                 "6" to "每 6 小时",
                 "12" to "每 12 小时",
                 "24" to "每天（默认）",
                 "48" to "每 2 天"
-            ), s.adUpdateHours.toString(), { dialog = null }
+            ),
+            s.adUpdateHours.toString(),
+            { dialog = null }
         ) { vm.applySettings(s.copy(adUpdateHours = it.toIntOrNull() ?: 24)) }
 
         "dns" -> ChoiceDialog(
-            "DNS", listOf(
+            "DNS 服务器",
+            listOf(
                 "cn" to "国内优化（阿里 / 腾讯 DoH）",
                 "google" to "Google DNS",
                 "cf" to "Cloudflare DNS"
-            ), s.dnsPreset, { dialog = null }
+            ),
+            s.dnsPreset,
+            { dialog = null }
         ) { vm.applySettings(s.copy(dnsPreset = it)) }
 
         "stack" -> ChoiceDialog(
-            "TUN 栈", listOf(
+            "TUN 协议栈",
+            listOf(
                 "mixed" to "Mixed（推荐）",
                 "gvisor" to "gVisor（兼容性最好）",
                 "system" to "System（性能最好）"
-            ), s.tunStack, { dialog = null }
+            ),
+            s.tunStack,
+            { dialog = null }
         ) { vm.applySettings(s.copy(tunStack = it)) }
 
         "mtu" -> ChoiceDialog(
-            "MTU", listOf("9000" to "9000（推荐）", "1500" to "1500（兼容性）", "4064" to "4064"),
-            s.mtu.toString(), { dialog = null }
+            "MTU",
+            listOf("9000" to "9000（推荐）", "1500" to "1500（兼容性）", "4064" to "4064"),
+            s.mtu.toString(),
+            { dialog = null }
         ) { vm.applySettings(s.copy(mtu = it.toIntOrNull() ?: 9000)) }
 
         "log" -> ChoiceDialog(
-            "日志等级", listOf("info" to "info", "warning" to "warning", "error" to "error", "debug" to "debug"),
-            s.logLevel, { dialog = null }
+            "日志等级",
+            listOf("info" to "info", "warning" to "warning", "error" to "error", "debug" to "debug"),
+            s.logLevel,
+            { dialog = null }
         ) { vm.applySettings(s.copy(logLevel = it)) }
     }
 }
 
-private fun fmtTime(ts: Long): String =
-    if (ts <= 0L) "未更新"
-    else java.text.SimpleDateFormat("MM-dd HH:mm", java.util.Locale.getDefault()).format(java.util.Date(ts))
-
 @Composable
-private fun ThemeChip(label: String, on: Boolean, modifier: Modifier = Modifier, onClick: () -> Unit) {
-    Box(
-        modifier
-            .clip(RoundedCornerShape(12.dp))
-            .background(if (on) Palette.primary.copy(alpha = 0.18f) else Palette.card)
-            .clickableNoRipple { onClick() }
-            .padding(vertical = 10.dp),
-        contentAlignment = Alignment.Center
-    ) {
-        Text(
-            label,
-            color = if (on) Palette.primary else Palette.textDim,
-            fontSize = 12.5.sp,
-            fontWeight = if (on) FontWeight.SemiBold else FontWeight.Normal
-        )
-    }
-}
-
-@Composable
-fun Divider() {
-    Box(Modifier.fillMaxWidth().height(1.dp).padding(vertical = 0.dp).background(Palette.cardBorder))
-}
-
-@Composable
-fun SettingRow(
-    title: String,
-    subtitle: String? = null,
-    onClick: (() -> Unit)? = null,
-    vertical: Int = 14,
-    trailing: @Composable (() -> Unit)? = null
-) {
-    Row(
-        Modifier
-            .fillMaxWidth()
-            .then(
-                if (onClick != null) Modifier
-                    .clip(androidx.compose.foundation.shape.RoundedCornerShape(12.dp))
-                    .clickable { onClick() }
-                else Modifier
-            )
-            .padding(vertical = vertical.dp),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        Column(Modifier.weight(1f)) {
-            Text(title, color = Palette.text, fontSize = 14.sp)
-            if (!subtitle.isNullOrBlank()) {
-                Spacer(Modifier.height(2.dp))
-                Text(subtitle, color = Palette.textFaint, fontSize = 11.5.sp)
+private fun ConnectedThemeSelector(selected: String, onSelect: (String) -> Unit) {
+    val options = remember { listOf("system" to "跟随系统", "dark" to "深色", "light" to "浅色") }
+    val cs = MaterialTheme.colorScheme
+    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(3.dp)) {
+        options.forEachIndexed { idx, (value, label) ->
+            val on = selected == value
+            val isFirst = idx == 0
+            val isLast = idx == options.lastIndex
+            val ts by animateDpAsState(if (on || isFirst) 20.dp else 6.dp, ExpressiveMotion.fastSpatial(), label = "tTS")
+            val te by animateDpAsState(if (on || isLast) 20.dp else 6.dp, ExpressiveMotion.fastSpatial(), label = "tTE")
+            val bg by animateColorAsState(if (on) cs.primaryContainer else cs.surfaceContainerHigh, ExpressiveMotion.fastEffects(), label = "tBg")
+            val fg by animateColorAsState(if (on) cs.onPrimaryContainer else cs.onSurfaceVariant, ExpressiveMotion.fastEffects(), label = "tFg")
+            val interaction = remember { MutableInteractionSource() }
+            Row(
+                modifier = Modifier
+                    .weight(1f)
+                    .height(40.dp)
+                    .expressivePressScale(interaction, 0.96f)
+                    .clip(RoundedCornerShape(topStart = ts, bottomStart = ts, topEnd = te, bottomEnd = te))
+                    .background(bg)
+                    .clickable(interactionSource = interaction, indication = ripple(color = fg)) { onSelect(value) },
+                horizontalArrangement = Arrangement.Center,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(label, style = MaterialTheme.typography.labelLarge, color = fg)
             }
         }
-        if (trailing != null) trailing()
-        if (onClick != null) {
-            Spacer(Modifier.width(4.dp))
-            Icon(Icons.Rounded.ChevronRight, "打开", tint = Palette.textFaint, modifier = Modifier.size(18.dp))
-        }
     }
 }
 
 @Composable
-fun switchColors() = SwitchDefaults.colors(
-    checkedThumbColor = Color.White,
-    checkedTrackColor = Palette.primary,
-    uncheckedThumbColor = Palette.textFaint,
-    uncheckedTrackColor = Palette.track,
-    uncheckedBorderColor = Color.Transparent
-)
+private fun ExpressiveSwitch(checked: Boolean, onCheckedChange: (Boolean) -> Unit) {
+    Switch(
+        checked = checked,
+        onCheckedChange = onCheckedChange,
+        thumbContent = if (checked) {
+            {
+                Icon(
+                    imageVector = Icons.Rounded.Check,
+                    contentDescription = null,
+                    modifier = Modifier.size(SwitchDefaults.IconSize)
+                )
+            }
+        } else {
+            null
+        }
+    )
+}
+
+private fun fmtTime(ts: Long): String =
+    if (ts <= 0L) "未更新"
+    else SimpleDateFormat("MM-dd HH:mm", Locale.getDefault()).format(Date(ts))
 
 private fun modeLabel(m: String) = when (m) {
     "global" -> "全局代理"

@@ -1,8 +1,9 @@
 package com.mihomo.tproxy.ui
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -10,19 +11,22 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.horizontalScroll
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.AssistChip
+import androidx.compose.material3.Button
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -31,74 +35,64 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
+import com.mihomo.tproxy.model.ProxySettings
 import com.mihomo.tproxy.vm.SettingsViewModel
 import com.mihomo.tproxy.vm.SubsViewModel
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
 @Composable
 fun AddProfileDialog(vm: SubsViewModel, onDismiss: () -> Unit) {
     var text by remember { mutableStateOf("") }
     var loading by remember { mutableStateOf(false) }
+    val cs = MaterialTheme.colorScheme
+
     AlertDialog(
         onDismissRequest = { if (!loading) onDismiss() },
-        containerColor = Palette.bg2,
-        title = { Text("添加订阅 / 节点", color = Palette.text, fontWeight = FontWeight.SemiBold, fontSize = 17.sp) },
+        title = { Text("添加订阅 / 节点") },
         text = {
             Column {
                 Text(
-                    "支持：Clash 订阅链接、vmess/vless/trojan/ss/hysteria2 分享链接（可多行粘贴）",
-                    color = Palette.textFaint, fontSize = 11.5.sp
+                    "支持 Clash 订阅链接、vmess / vless / trojan / ss / hysteria2 分享链接（可多行粘贴）",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = cs.onSurfaceVariant
                 )
-                Spacer(Modifier.height(10.dp))
+                Spacer(Modifier.height(12.dp))
                 OutlinedTextField(
                     value = text,
                     onValueChange = { text = it },
-                    placeholder = { Text("https://... 或粘贴节点链接", color = Palette.textFaint, fontSize = 12.sp) },
+                    placeholder = { Text("https://... 或粘贴节点链接") },
                     minLines = 4,
                     maxLines = 8,
-                    shape = RoundedCornerShape(14.dp),
-                    colors = OutlinedTextFieldDefaults.colors(
-                        focusedBorderColor = Palette.primary.copy(alpha = 0.6f),
-                        unfocusedBorderColor = Color.White.copy(alpha = 0.1f),
-                        focusedContainerColor = Color.White.copy(alpha = 0.04f),
-                        unfocusedContainerColor = Color.White.copy(alpha = 0.03f),
-                        cursorColor = Palette.primary
-                    ),
+                    shape = RoundedCornerShape(16.dp),
                     modifier = Modifier.fillMaxWidth()
                 )
                 if (loading) {
-                    Spacer(Modifier.height(10.dp))
+                    Spacer(Modifier.height(12.dp))
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        CircularProgressIndicator(Modifier.size(14.dp), color = Palette.primary, strokeWidth = 1.5.dp)
+                        ExpressiveLoadingIndicator(modifier = Modifier.size(18.dp), color = cs.primary)
                         Spacer(Modifier.width(8.dp))
-                        Text("正在解析…", color = Palette.textDim, fontSize = 12.sp)
+                        Text("正在下载并解析…", style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
                     }
                 }
             }
         },
         confirmButton = {
-            if (loading) {
-                Text("请稍候", color = Palette.textFaint, modifier = Modifier.padding(12.dp))
-            } else {
-                Text(
-                    "添加",
-                    color = if (text.isBlank()) Palette.textFaint else Palette.primary,
-                    fontWeight = FontWeight.SemiBold,
-                    modifier = Modifier.clickable(enabled = text.isNotBlank()) {
-                        loading = true
-                        vm.addProfile(text) { ok, _ ->
-                            loading = false
-                            if (ok) onDismiss()
-                        }
-                    }.padding(12.dp)
-                )
-            }
+            Button(
+                enabled = !loading && text.isNotBlank(),
+                onClick = {
+                    loading = true
+                    vm.addProfile(text) { ok, _ ->
+                        loading = false
+                        if (ok) onDismiss()
+                    }
+                }
+            ) { Text(if (loading) "处理中" else "添加") }
         },
         dismissButton = {
-            Text("取消", color = Palette.textDim, modifier = Modifier.clickable(enabled = !loading) { onDismiss() }.padding(12.dp))
+            TextButton(enabled = !loading, onClick = onDismiss) { Text("取消") }
         }
     )
 }
@@ -111,27 +105,36 @@ fun ChoiceDialog(
     onDismiss: () -> Unit,
     onSelect: (String) -> Unit
 ) {
+    val cs = MaterialTheme.colorScheme
     AlertDialog(
         onDismissRequest = onDismiss,
-        containerColor = Palette.bg2,
-        title = { Text(title, color = Palette.text, fontSize = 16.sp, fontWeight = FontWeight.SemiBold) },
+        title = { Text(title) },
         text = {
-            Column {
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 options.forEach { (value, label) ->
                     val isSel = value == selected
                     Row(
-                        Modifier
+                        modifier = Modifier
                             .fillMaxWidth()
-                            .padding(vertical = 3.dp)
-                            .clip(RoundedCornerShape(12.dp))
-                            .background(if (isSel) Palette.primary.copy(alpha = 0.14f) else Color.Transparent)
-                            .clickableNoRipple { onSelect(value); onDismiss() }
-                            .padding(horizontal = 10.dp, vertical = 11.dp),
+                            .clip(RoundedCornerShape(16.dp))
+                            .background(if (isSel) cs.primaryContainer else cs.surfaceContainerLow)
+                            .clickable { onSelect(value); onDismiss() }
+                            .padding(horizontal = 14.dp, vertical = 12.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Text(label, color = if (isSel) Palette.text else Palette.textDim, fontSize = 13.5.sp, modifier = Modifier.weight(1f))
+                        Text(
+                            text = label,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = if (isSel) cs.onPrimaryContainer else cs.onSurface,
+                            modifier = Modifier.weight(1f)
+                        )
                         if (isSel) {
-                            Box(Modifier.size(7.dp).clip(CircleShape).background(Palette.primary))
+                            Icon(
+                                Icons.Rounded.Check,
+                                contentDescription = null,
+                                tint = cs.onPrimaryContainer,
+                                modifier = Modifier.size(18.dp)
+                            )
                         }
                     }
                 }
@@ -139,121 +142,109 @@ fun ChoiceDialog(
         },
         confirmButton = {},
         dismissButton = {
-            Text("关闭", color = Palette.textDim, modifier = Modifier.clickableNoRipple { onDismiss() }.padding(12.dp))
+            TextButton(onClick = onDismiss) { Text("关闭") }
         }
     )
 }
+
 @Composable
-fun AdSourcesDialog(settings: com.mihomo.tproxy.model.ProxySettings, vm: SettingsViewModel, onDismiss: () -> Unit) {
+fun AdSourcesDialog(settings: ProxySettings, vm: SettingsViewModel, onDismiss: () -> Unit) {
     var url by remember { mutableStateOf("") }
     var behavior by remember { mutableStateOf("classical") }
     var format by remember { mutableStateOf("text") }
+    val cs = MaterialTheme.colorScheme
+    val status = LocalStatusColors.current
+
     val presets = listOf(
         Triple("ACL4SSR · BanAD", "https://gh-proxy.com/https://raw.githubusercontent.com/ACL4SSR/ACL4SSR/master/Clash/BanAD.list", "classical"),
-        Triple("ACL4SSR · 程序广告", "https://gh-proxy.com/https://raw.githubusercontent.com/ACL4SSR/ACL4SSR/master/Clash/BanProgramAD.list", "classical"),
-        Triple("Clash 域名规则(YAML)", "", "domain")
+        Triple("ACL4SSR · 程序广告", "https://gh-proxy.com/https://raw.githubusercontent.com/ACL4SSR/ACL4SSR/master/Clash/BanProgramAD.list", "classical")
     )
+
     AlertDialog(
         onDismissRequest = onDismiss,
-        containerColor = Palette.bg2,
-        title = { Text("在线广告规则", color = Palette.text, fontSize = 16.sp, fontWeight = FontWeight.SemiBold) },
+        title = { Text("在线广告规则") },
         text = {
             Column {
-                Text("mihomo 会定期拉取这些规则并 REJECT 命中域名", color = Palette.textFaint, fontSize = 11.sp)
+                Text(
+                    "mihomo 会定期拉取规则并 REJECT 命中域名",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = cs.onSurfaceVariant
+                )
                 Spacer(Modifier.height(8.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    presets.take(2).forEach { (label, u, b) ->
-                        Box(
-                            Modifier
-                                .clip(RoundedCornerShape(10.dp))
-                                .background(Palette.primary.copy(alpha = 0.14f))
-                                .clickableNoRipple { url = u; behavior = b; format = "text" }
-                                .padding(horizontal = 8.dp, vertical = 6.dp)
-                        ) { Text(label, color = Palette.primary, fontSize = 10.5.sp) }
+                Row(
+                    modifier = Modifier.horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    presets.forEach { (label, u, b) ->
+                        AssistChip(
+                            onClick = { url = u; behavior = b; format = "text" },
+                            label = { Text(label, style = MaterialTheme.typography.labelSmall) }
+                        )
                     }
                 }
                 Spacer(Modifier.height(8.dp))
                 OutlinedTextField(
                     value = url,
                     onValueChange = { url = it },
-                    placeholder = { Text("规则地址（http/https）", color = Palette.textFaint, fontSize = 12.sp) },
+                    placeholder = { Text("规则地址（http/https）") },
                     singleLine = true,
-                    shape = RoundedCornerShape(12.dp),
-                    colors = OutlinedTextFieldDefaults.colors(
-                        focusedBorderColor = Palette.primary.copy(alpha = 0.6f),
-                        unfocusedBorderColor = Color.White.copy(alpha = 0.1f),
-                        focusedContainerColor = Color.White.copy(alpha = 0.04f),
-                        unfocusedContainerColor = Color.White.copy(alpha = 0.03f),
-                        cursorColor = Palette.primary
-                    ),
+                    shape = RoundedCornerShape(14.dp),
                     modifier = Modifier.fillMaxWidth()
                 )
                 Spacer(Modifier.height(8.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     listOf("classical" to "规则文本", "domain" to "域名列表", "ipcidr" to "IP 段").forEach { (v, label) ->
-                        val sel = behavior == v
-                        Box(
-                            Modifier
-                                .clip(RoundedCornerShape(10.dp))
-                                .background(if (sel) Palette.primary.copy(alpha = 0.22f) else Color.White.copy(alpha = 0.05f))
-                                .clickableNoRipple { behavior = v; format = if (v == "domain" || v == "ipcidr") "yaml" else "text" }
-                                .padding(horizontal = 8.dp, vertical = 5.dp)
-                        ) { Text(label, color = if (sel) Palette.text else Palette.textDim, fontSize = 10.5.sp) }
+                        FilterChip(
+                            selected = behavior == v,
+                            onClick = { behavior = v; format = if (v == "domain" || v == "ipcidr") "yaml" else "text" },
+                            label = { Text(label, style = MaterialTheme.typography.labelSmall) },
+                            shape = CircleShape
+                        )
                     }
                 }
-                Spacer(Modifier.height(10.dp))
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                    Text(
-                        "全部更新",
-                        color = Palette.primary,
-                        fontSize = 11.sp,
-                        modifier = Modifier.clickableNoRipple { vm.updateAdRules() }.padding(6.dp)
-                    )
+                    TextButton(onClick = { vm.updateAdRules() }) { Text("全部更新") }
                 }
                 if (settings.adSources.isEmpty()) {
-                    Text("还没有添加规则源", color = Palette.textFaint, fontSize = 11.sp)
+                    Text("还没有添加规则源", style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
                 } else {
                     settings.adSources.forEachIndexed { i, s ->
                         Row(
-                            Modifier.fillMaxWidth().padding(vertical = 3.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = 4.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Column(Modifier.weight(1f)) {
-                                Text(s.name, color = Palette.text, fontSize = 12.sp)
-                                Text(s.url, color = Palette.textFaint, fontSize = 9.5.sp, maxLines = 1)
+                                Text(s.name, style = MaterialTheme.typography.titleSmall, color = cs.onSurface)
+                                Text(s.url, style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant, maxLines = 1)
+                                val updated = if (s.updatedAt <= 0L) "未更新"
+                                else SimpleDateFormat("MM-dd HH:mm", Locale.getDefault()).format(Date(s.updatedAt))
                                 Text(
-                                    (if (s.count >= 0) s.count.toString() + " 条" else "规则数未知") +
-                                        " · " + (if (s.updatedAt <= 0) "未更新" else
-                                        java.text.SimpleDateFormat("MM-dd HH:mm", java.util.Locale.getDefault())
-                                            .format(java.util.Date(s.updatedAt))),
-                                    color = Palette.textFaint,
-                                    fontSize = 9.5.sp
+                                    (if (s.count >= 0) "${s.count} 条" else "规则数未知") + " · $updated",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = cs.onSurfaceVariant
                                 )
                             }
-                            Text(
-                                "删除",
-                                color = Palette.danger,
-                                fontSize = 11.sp,
-                                modifier = Modifier.clickableNoRipple { vm.removeAdSource(i) }.padding(6.dp)
-                            )
+                            TextButton(onClick = { vm.removeAdSource(i) }) {
+                                Text("删除", color = status.danger)
+                            }
                         }
                     }
                 }
             }
         },
         confirmButton = {
-            Text(
-                "添加",
-                color = Palette.primary,
-                fontWeight = FontWeight.SemiBold,
-                modifier = Modifier.clickable(enabled = url.isNotBlank()) {
+            Button(
+                enabled = url.isNotBlank(),
+                onClick = {
                     vm.addAdSource(url, behavior, format)
                     url = ""
-                }.padding(10.dp)
-            )
+                }
+            ) { Text("添加") }
         },
         dismissButton = {
-            Text("关闭", color = Palette.textDim, modifier = Modifier.clickableNoRipple { onDismiss() }.padding(10.dp))
+            TextButton(onClick = onDismiss) { Text("关闭") }
         }
     )
 }
@@ -261,16 +252,23 @@ fun AdSourcesDialog(settings: com.mihomo.tproxy.model.ProxySettings, vm: Setting
 @Composable
 fun MergeFilterDialog(current: String, onDismiss: () -> Unit, onApply: (String) -> Unit) {
     var text by remember { mutableStateOf(current) }
+    val cs = MaterialTheme.colorScheme
+
     AlertDialog(
         onDismissRequest = onDismiss,
-        containerColor = Palette.bg2,
-        title = { Text("聚合节点过滤", color = Palette.text, fontSize = 16.sp, fontWeight = FontWeight.SemiBold) },
+        title = { Text("聚合节点过滤") },
         text = {
             Column {
-                Text("整合时排除名字里包含这些关键词的节点，多个关键词用逗号分隔", color = Palette.textFaint, fontSize = 11.sp)
+                Text(
+                    "整合时排除名称包含以下关键词的节点，多个用逗号分隔",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = cs.onSurfaceVariant
+                )
                 Spacer(Modifier.height(8.dp))
                 Row(
-                    Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     listOf(
@@ -279,49 +277,32 @@ fun MergeFilterDialog(current: String, onDismiss: () -> Unit, onApply: (String) 
                         "试用/倍率" to "试用,0.1,0.2,0.5,倍率",
                         "公告/通知" to "公告,通知,更新时间,群组"
                     ).forEach { (label, words) ->
-                        Box(
-                            Modifier
-                                .clip(RoundedCornerShape(10.dp))
-                                .background(Palette.primary.copy(alpha = 0.12f))
-                                .clickableNoRipple {
-                                    val have = text.split(",", "，").map { it.trim() }.filter { it.isNotBlank() }
-                                    val add = words.split(",").map { it.trim() }
-                                        .filter { it.isNotBlank() && !have.contains(it) }
-                                    text = (have + add).joinToString(",")
-                                }
-                                .padding(horizontal = 9.dp, vertical = 6.dp)
-                        ) {
-                            Text(label, color = Palette.primary, fontSize = 10.5.sp)
-                        }
+                        AssistChip(
+                            onClick = {
+                                val have = text.split(",", "，").map { it.trim() }.filter { it.isNotBlank() }
+                                val add = words.split(",").map { it.trim() }
+                                    .filter { it.isNotBlank() && !have.contains(it) }
+                                text = (have + add).joinToString(",")
+                            },
+                            label = { Text(label, style = MaterialTheme.typography.labelSmall) }
+                        )
                     }
                 }
                 Spacer(Modifier.height(8.dp))
                 OutlinedTextField(
                     value = text,
                     onValueChange = { text = it },
-                    placeholder = { Text("例如：剩余流量,官网,试用", color = Palette.textFaint, fontSize = 12.sp) },
-                    shape = RoundedCornerShape(12.dp),
-                    colors = OutlinedTextFieldDefaults.colors(
-                        focusedBorderColor = Palette.primary.copy(alpha = 0.6f),
-                        unfocusedBorderColor = Palette.cardBorder,
-                        focusedContainerColor = Palette.card,
-                        unfocusedContainerColor = Palette.card,
-                        cursorColor = Palette.primary
-                    ),
+                    placeholder = { Text("例如：剩余流量,官网,试用") },
+                    shape = RoundedCornerShape(14.dp),
                     modifier = Modifier.fillMaxWidth()
                 )
             }
         },
         confirmButton = {
-            Text(
-                "保存",
-                color = Palette.primary,
-                fontWeight = FontWeight.SemiBold,
-                modifier = Modifier.clickableNoRipple { onApply(text.trim()) }.padding(8.dp)
-            )
+            Button(onClick = { onApply(text.trim()) }) { Text("保存") }
         },
         dismissButton = {
-            Text("取消", color = Palette.textDim, modifier = Modifier.clickableNoRipple { onDismiss() }.padding(8.dp))
+            TextButton(onClick = onDismiss) { Text("取消") }
         }
     )
 }

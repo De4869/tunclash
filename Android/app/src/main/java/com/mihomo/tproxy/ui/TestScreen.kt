@@ -1,10 +1,10 @@
 package com.mihomo.tproxy.ui
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -19,21 +19,22 @@ import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.ArrowBack
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Bolt
-import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material.icons.rounded.Public
+import androidx.compose.material3.Button
+import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Brush
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
-import androidx.compose.runtime.getValue
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.mihomo.tproxy.model.PlatformResult
 import com.mihomo.tproxy.vm.TestViewModel
@@ -44,69 +45,90 @@ fun TestScreen(vm: TestViewModel, onBack: () -> Unit) {
     val state by vm.coreState.collectAsStateWithLifecycle()
     val okCount = results.count { it.state == "ok" }
     val ready = results.count { it.state == "ok" || it.state == "fail" }
-    Column(Modifier.fillMaxSize().padding(horizontal = 20.dp)) {
+    val testing = results.any { it.state == "testing" }
+    val cs = MaterialTheme.colorScheme
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(horizontal = 20.dp)
+    ) {
         Spacer(Modifier.height(12.dp))
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Box(
-                Modifier.size(38.dp).clip(CircleShape).background(Color.White.copy(alpha = 0.05f)).clickable { onBack() },
-                contentAlignment = Alignment.Center
-            ) { Icon(Icons.Rounded.ArrowBack, null, tint = Palette.text, modifier = Modifier.size(18.dp)) }
+            FilledTonalIconButton(onClick = onBack) {
+                Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "返回")
+            }
             Spacer(Modifier.width(12.dp))
             Column(Modifier.weight(1f)) {
-                Text("平台检测", color = Palette.text, fontSize = 22.sp, fontWeight = FontWeight.Bold)
-                Text("通过当前节点访问常用平台，验证分流是否正常", color = Palette.textFaint, fontSize = 11.sp)
+                Text("平台检测", style = MaterialTheme.typography.titleLarge, color = cs.onSurface)
+                Text("经当前代理探测常用服务连通性", style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
             }
         }
 
         Spacer(Modifier.height(14.dp))
 
-        GlassCard(Modifier.fillMaxWidth(), highlight = true) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
+        Surface(
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(28.dp),
+            color = cs.primaryContainer
+        ) {
+            Row(
+                modifier = Modifier.padding(18.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
                 Column(Modifier.weight(1f)) {
                     Text(
-                        when {
+                        text = when {
                             !state.coreRunning -> "代理未运行"
-                            ready == 0 -> "尚未检测"
-                            else -> okCount.toString() + " / " + ready + " 个平台可用"
+                            testing -> "正在并行探测…"
+                            ready == 0 -> "准备就绪"
+                            else -> "$okCount / $ready 个平台可用"
                         },
-                        color = if (okCount > 0) Palette.text else Palette.danger,
-                        fontSize = 15.sp,
-                        fontWeight = FontWeight.SemiBold
+                        style = MaterialTheme.typography.titleMedium.copy(fontFeatureSettings = "tnum"),
+                        color = cs.onPrimaryContainer
                     )
                     Spacer(Modifier.height(3.dp))
                     Text(
-                        if (state.coreRunning) "经 127.0.0.1:7890 逐个探测，超时 6 秒" else "请先回到首页开启代理",
-                        color = Palette.textFaint, fontSize = 10.5.sp
+                        text = if (state.coreRunning) "通过 127.0.0.1:7890 并行探测 · 6s 超时" else "请先回到首页开启代理",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = cs.onPrimaryContainer.copy(alpha = 0.8f)
                     )
                 }
-                Row(
-                    Modifier
-                        .clip(RoundedCornerShape(14.dp))
-                        .background(if (state.coreRunning) Palette.primary else Palette.card)
-                        .clickable(enabled = state.coreRunning) { vm.testPlatforms() }
-                        .padding(horizontal = 14.dp, vertical = 9.dp),
-                    verticalAlignment = Alignment.CenterVertically
+                Spacer(Modifier.width(10.dp))
+                Button(
+                    onClick = { vm.testPlatforms() },
+                    enabled = state.coreRunning && !testing,
+                    shape = CircleShape,
+                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp)
                 ) {
-                    Icon(Icons.Rounded.Bolt, null, tint = if (state.coreRunning) Color.White else Palette.textFaint, modifier = Modifier.size(15.dp))
+                    if (testing) {
+                        ExpressiveLoadingIndicator(modifier = Modifier.size(16.dp), color = cs.onPrimary)
+                    } else {
+                        Icon(Icons.Rounded.Bolt, contentDescription = null, modifier = Modifier.size(16.dp))
+                    }
                     Spacer(Modifier.width(5.dp))
-                    Text("开始检测", color = if (state.coreRunning) Color.White else Palette.textFaint, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                    Text("开始检测", style = MaterialTheme.typography.labelLarge)
                 }
             }
         }
 
-        Spacer(Modifier.height(12.dp))
+        Spacer(Modifier.height(14.dp))
 
         if (results.isEmpty()) {
-            EmptyHint("还没有检测结果", "点上面的「开始检测」，一次测完 10 个常用平台")
+            EmptyStateCard(
+                icon = Icons.Rounded.Public,
+                title = "还没有检测结果",
+                subtitle = "点击「开始检测」，并行验证 10 个常用平台连通性"
+            )
         } else {
             LazyVerticalGrid(
                 columns = GridCells.Fixed(2),
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
+                contentPadding = PaddingValues(bottom = 32.dp),
                 modifier = Modifier.fillMaxSize()
             ) {
-                items(results) { r -> PlatformTile(r) }
-                item { Spacer(Modifier.height(90.dp)) }
+                items(results, key = { it.name }) { r -> PlatformTile(r) }
             }
         }
     }
@@ -114,45 +136,47 @@ fun TestScreen(vm: TestViewModel, onBack: () -> Unit) {
 
 @Composable
 private fun PlatformTile(r: PlatformResult) {
-    val color = when (r.state) {
-        "ok" -> Palette.ok
-        "fail" -> Palette.danger
-        "testing" -> Palette.warn
-        else -> Palette.textFaint
+    val cs = MaterialTheme.colorScheme
+    val status = LocalStatusColors.current
+    val (label, dotColor) = when (r.state) {
+        "ok" -> "可用 · ${r.ms} ms" to status.ok
+        "fail" -> "不可用 / 超时" to status.danger
+        "testing" -> "检测中…" to status.warn
+        else -> "未检测" to cs.onSurfaceVariant
     }
-    GlassCard(Modifier.fillMaxWidth()) {
-        Column {
+
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(22.dp),
+        color = cs.surfaceContainerLow
+    ) {
+        Column(Modifier.padding(14.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Box(
-                    Modifier.size(34.dp).clip(RoundedCornerShape(11.dp)).background(Color.White.copy(alpha = 0.06f)),
-                    contentAlignment = Alignment.Center
-                ) { Text(r.iconKey.take(2).uppercase(), fontSize = 12.sp, fontWeight = FontWeight.Bold, color = Palette.primary) }
-                Spacer(Modifier.width(9.dp))
+                PlatformIconBadge(iconKey = r.iconKey)
+                Spacer(Modifier.width(10.dp))
                 Text(
-                    r.name,
-                    color = Palette.text,
-                    fontSize = 13.sp,
-                    fontWeight = FontWeight.SemiBold,
+                    text = r.name,
+                    style = MaterialTheme.typography.titleSmall,
+                    color = cs.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f)
                 )
                 when (r.state) {
-                    "testing" -> CircularProgressIndicator(Modifier.size(13.dp), color = Palette.warn, strokeWidth = 1.5.dp)
-                    "ok" -> Box(Modifier.size(8.dp).clip(CircleShape).background(Palette.ok))
-                    "fail" -> Box(Modifier.size(8.dp).clip(CircleShape).background(Palette.danger))
-                    else -> {}
+                    "testing" -> ExpressiveLoadingIndicator(modifier = Modifier.size(16.dp), color = status.warn)
+                    "ok", "fail" -> Box(
+                        Modifier
+                            .size(9.dp)
+                            .clip(CircleShape)
+                            .background(dotColor)
+                    )
                 }
             }
-            Spacer(Modifier.height(8.dp))
+            Spacer(Modifier.height(10.dp))
             Text(
-                when (r.state) {
-                    "ok" -> "可用 · " + r.ms + " ms"
-                    "fail" -> "不可用 / 超时"
-                    "testing" -> "检测中…"
-                    else -> "未检测"
-                },
-                color = color,
-                fontSize = 11.sp,
-                fontWeight = FontWeight.Medium
+                text = label,
+                style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"),
+                color = dotColor
             )
         }
     }
