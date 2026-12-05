@@ -1,6 +1,7 @@
 package com.mihomo.tproxy.ui
 
 import android.graphics.Matrix
+import android.view.HapticFeedbackConstants
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.LinearEasing
@@ -44,7 +45,9 @@ import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Code
 import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.Hub
 import androidx.compose.material.icons.rounded.Language
+import androidx.compose.material.icons.rounded.Memory
 import androidx.compose.material.icons.rounded.Movie
 import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.Pause
@@ -83,6 +86,7 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Density
@@ -267,6 +271,7 @@ fun ExpressivePowerButton(
     }
 
     val interaction = remember { MutableInteractionSource() }
+    val view = LocalView.current
     val shape = remember(activeMorph, morphProgress, rotation) {
         MorphPolygonShape(activeMorph, morphProgress, rotation)
     }
@@ -285,7 +290,10 @@ fun ExpressivePowerButton(
                 interactionSource = interaction,
                 indication = ripple(color = contentColor),
                 enabled = !busy,
-                onClick = onClick
+                onClick = {
+                    view.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
+                    onClick()
+                }
             ),
         contentAlignment = Alignment.Center
     ) {
@@ -470,17 +478,21 @@ fun ExpressiveModeBar(
                 bottomEnd = bottomEnd
             )
             val interaction = remember { MutableInteractionSource() }
+            val view = LocalView.current
             Row(
                 modifier = Modifier
                     .weight(if (selected) 1.15f else 1f)
-                    .height(44.dp)
+                    .height(40.dp)
                     .expressivePressScale(interaction, pressedScale = 0.96f)
                     .clip(shape)
                     .background(bg)
                     .clickable(
                         interactionSource = interaction,
                         indication = ripple(color = fg),
-                        onClick = { onSelect(value) }
+                        onClick = {
+                            view.performHapticFeedback(HapticFeedbackConstants.CONTEXT_CLICK)
+                            onSelect(value)
+                        }
                     ),
                 horizontalArrangement = Arrangement.Center,
                 verticalAlignment = Alignment.CenterVertically
@@ -512,16 +524,18 @@ fun TrafficSparklineCard(
     traffic: TrafficUiState,
     coreRunning: Boolean,
     onResetTotals: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    connectionsCount: Int = 0,
+    memoryBytes: Long = 0L,
+    onOpenConnections: (() -> Unit)? = null
 ) {
-    val status = LocalStatusColors.current
     val cs = MaterialTheme.colorScheme
     Surface(
         modifier = modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(28.dp),
+        shape = RoundedCornerShape(26.dp),
         color = cs.surfaceContainerLow
     ) {
-        Column(Modifier.padding(18.dp)) {
+        Column(Modifier.padding(horizontal = 16.dp, vertical = 12.dp)) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically
@@ -541,16 +555,19 @@ fun TrafficSparklineCard(
                             color = cs.onSurfaceVariant
                         )
                     }
-                    Spacer(Modifier.height(2.dp))
+                    Spacer(Modifier.height(1.dp))
                     Text(
                         text = fmtSpeed(traffic.downSpeed),
-                        style = MaterialTheme.typography.titleLarge.copy(fontFeatureSettings = "tnum"),
+                        style = MaterialTheme.typography.titleMedium.copy(
+                            fontWeight = FontWeight.SemiBold,
+                            fontFeatureSettings = "tnum"
+                        ),
                         color = cs.onSurface,
                         maxLines = 1
                     )
                     Text(
                         text = "累计 ${fmtBytes(traffic.downTotal)}",
-                        style = MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = "tnum"),
+                        style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
                         color = cs.onSurfaceVariant
                     )
                 }
@@ -570,22 +587,25 @@ fun TrafficSparklineCard(
                             color = cs.onSurfaceVariant
                         )
                     }
-                    Spacer(Modifier.height(2.dp))
+                    Spacer(Modifier.height(1.dp))
                     Text(
                         text = fmtSpeed(traffic.upSpeed),
-                        style = MaterialTheme.typography.titleLarge.copy(fontFeatureSettings = "tnum"),
+                        style = MaterialTheme.typography.titleMedium.copy(
+                            fontWeight = FontWeight.SemiBold,
+                            fontFeatureSettings = "tnum"
+                        ),
                         color = cs.onSurface,
                         maxLines = 1
                     )
                     Text(
                         text = "累计 ${fmtBytes(traffic.upTotal)}",
-                        style = MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = "tnum"),
+                        style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
                         color = cs.onSurfaceVariant
                     )
                 }
 
                 if (traffic.upTotal > 0L || traffic.downTotal > 0L) {
-                    IconButton(onClick = onResetTotals, modifier = Modifier.size(36.dp)) {
+                    IconButton(onClick = onResetTotals, modifier = Modifier.size(34.dp)) {
                         Icon(
                             Icons.Rounded.DeleteOutline,
                             contentDescription = "清零累计流量",
@@ -596,7 +616,7 @@ fun TrafficSparklineCard(
                 }
             }
 
-            Spacer(Modifier.height(14.dp))
+            Spacer(Modifier.height(8.dp))
 
             // Smooth dual-series Bezier sparkline harmonized with active Material You colorScheme
             val downColor = cs.primary
@@ -605,7 +625,7 @@ fun TrafficSparklineCard(
             Canvas(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(54.dp)
+                    .height(36.dp)
             ) {
                 val w = size.width
                 val h = size.height
@@ -685,6 +705,75 @@ fun TrafficSparklineCard(
                 val head = downPts.last()
                 drawCircle(color = downColor.copy(alpha = 0.25f), radius = 6.dp.toPx(), center = head)
                 drawCircle(color = downColor, radius = 3.dp.toPx(), center = head)
+            }
+
+            if (onOpenConnections != null) {
+                Spacer(Modifier.height(10.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    val connInteraction = remember { MutableInteractionSource() }
+                    Row(
+                        modifier = Modifier
+                            .weight(1f)
+                            .expressivePressScale(connInteraction, 0.97f)
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(cs.surfaceContainer)
+                            .clickable(
+                                interactionSource = connInteraction,
+                                indication = ripple(),
+                                enabled = coreRunning,
+                                onClick = onOpenConnections
+                            )
+                            .padding(horizontal = 10.dp, vertical = 7.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(
+                            Icons.Rounded.Hub,
+                            contentDescription = null,
+                            tint = cs.primary,
+                            modifier = Modifier.size(15.dp)
+                        )
+                        Spacer(Modifier.width(6.dp))
+                        Text(
+                            text = if (coreRunning) "活跃连接 $connectionsCount" else "活跃连接 —",
+                            style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"),
+                            color = cs.onSurface,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Icon(
+                            Icons.Rounded.ChevronRight,
+                            contentDescription = "查看活跃连接",
+                            tint = cs.onSurfaceVariant,
+                            modifier = Modifier.size(15.dp)
+                        )
+                    }
+
+                    Row(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(cs.surfaceContainer)
+                            .padding(horizontal = 10.dp, vertical = 7.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(
+                            Icons.Rounded.Memory,
+                            contentDescription = null,
+                            tint = cs.tertiary,
+                            modifier = Modifier.size(15.dp)
+                        )
+                        Spacer(Modifier.width(5.dp))
+                        Text(
+                            text = if (coreRunning && memoryBytes > 0L) "内存 ${fmtBytes(memoryBytes)}" else "内存 —",
+                            style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"),
+                            color = cs.onSurfaceVariant,
+                            maxLines = 1
+                        )
+                    }
+                }
             }
         }
     }
@@ -852,10 +941,15 @@ fun StatusPill(state: CoreUiState) {
 }
 
 @Composable
-fun DelayBadge(delay: Int) {
+fun DelayBadge(
+    delay: Int,
+    testing: Boolean = false,
+    onClick: (() -> Unit)? = null
+) {
     val status = LocalStatusColors.current
     val cs = MaterialTheme.colorScheme
     val (bg, fg) = when {
+        testing -> cs.secondaryContainer to cs.onSecondaryContainer
         delay <= 0 -> cs.surfaceContainerHighest to cs.onSurfaceVariant
         delay < 200 -> status.okContainer to status.onOkContainer
         delay < 500 -> status.warnContainer to status.onWarnContainer
@@ -865,16 +959,28 @@ fun DelayBadge(delay: Int) {
         modifier = Modifier
             .clip(CircleShape)
             .background(bg)
-            .padding(horizontal = 9.dp, vertical = 4.dp)
+            .then(
+                if (onClick != null && !testing) {
+                    Modifier.clickable(onClick = onClick)
+                } else {
+                    Modifier
+                }
+            )
+            .padding(horizontal = 9.dp, vertical = 4.dp),
+        contentAlignment = Alignment.Center
     ) {
-        Text(
-            text = if (delay <= 0) "—" else "${delay}ms",
-            style = MaterialTheme.typography.labelSmall.copy(
-                fontWeight = FontWeight.SemiBold,
-                fontFeatureSettings = "tnum"
-            ),
-            color = fg
-        )
+        if (testing) {
+            ExpressiveLoadingIndicator(modifier = Modifier.size(13.dp), color = fg)
+        } else {
+            Text(
+                text = if (delay <= 0) "—" else "${delay}ms",
+                style = MaterialTheme.typography.labelSmall.copy(
+                    fontWeight = FontWeight.SemiBold,
+                    fontFeatureSettings = "tnum"
+                ),
+                color = fg
+            )
+        }
     }
 }
 

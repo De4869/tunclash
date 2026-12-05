@@ -48,6 +48,7 @@ import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Snackbar
+import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
@@ -78,6 +79,7 @@ import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import com.mihomo.tproxy.ui.AddProfileDialog
 import com.mihomo.tproxy.ui.AppsScreen
+import com.mihomo.tproxy.ui.ConnectionsScreen
 import com.mihomo.tproxy.ui.ExpressiveLoadingIndicator
 import com.mihomo.tproxy.ui.ExpressiveMotion
 import com.mihomo.tproxy.ui.HomeScreen
@@ -89,6 +91,7 @@ import com.mihomo.tproxy.ui.TestScreen
 import com.mihomo.tproxy.ui.TunClashTheme
 import com.mihomo.tproxy.ui.expressivePressScale
 import com.mihomo.tproxy.vm.AppViewModelFactory
+import com.mihomo.tproxy.vm.ConnectionsViewModel
 import com.mihomo.tproxy.vm.HomeViewModel
 import com.mihomo.tproxy.vm.LogsViewModel
 import com.mihomo.tproxy.vm.NodesViewModel
@@ -104,6 +107,7 @@ object Routes {
     const val LOGS = "logs"
     const val APPS = "apps"
     const val TEST = "test"
+    const val CONNECTIONS = "connections"
 
     val topLevel = listOf(HOME, NODES, SUBS, SETTINGS)
 }
@@ -130,6 +134,7 @@ fun AppRoot(factory: AppViewModelFactory, initialScreen: String = "") {
     val settingsVm: SettingsViewModel = viewModel(factory = factory)
     val logsVm: LogsViewModel = viewModel(factory = factory)
     val testVm: TestViewModel = viewModel(factory = factory)
+    val connectionsVm: ConnectionsViewModel = viewModel(factory = factory)
 
     val coreState by homeVm.coreState.collectAsStateWithLifecycle()
     val settings by homeVm.settings.collectAsStateWithLifecycle()
@@ -182,6 +187,7 @@ fun AppRoot(factory: AppViewModelFactory, initialScreen: String = "") {
                 "settings" -> switchTab(Routes.SETTINGS)
                 "logs" -> navController.navigate(Routes.LOGS)
                 "apps" -> navController.navigate(Routes.APPS)
+                "connections" -> navController.navigate(Routes.CONNECTIONS)
             }
         }
 
@@ -194,7 +200,8 @@ fun AppRoot(factory: AppViewModelFactory, initialScreen: String = "") {
 
         LaunchedEffect(homeVm) {
             homeVm.messages.collect { msg ->
-                snackbar.showSnackbar(msg)
+                snackbar.currentSnackbarData?.dismiss()
+                snackbar.showSnackbar(msg, duration = SnackbarDuration.Short)
             }
         }
 
@@ -222,9 +229,9 @@ fun AppRoot(factory: AppViewModelFactory, initialScreen: String = "") {
                                 HomeScreen(
                                     vm = homeVm,
                                     onOpenNodes = { switchTab(Routes.NODES) },
-                                    onOpenSettings = { switchTab(Routes.SETTINGS) },
                                     onOpenLogs = { navController.navigate(Routes.LOGS) },
-                                    onOpenTest = { navController.navigate(Routes.TEST) }
+                                    onOpenTest = { navController.navigate(Routes.TEST) },
+                                    onOpenConnections = { navController.navigate(Routes.CONNECTIONS) }
                                 )
                             }
                             composable(Routes.NODES) {
@@ -237,8 +244,16 @@ fun AppRoot(factory: AppViewModelFactory, initialScreen: String = "") {
                                 SettingsScreen(
                                     vm = settingsVm,
                                     onOpenApps = { navController.navigate(Routes.APPS) },
-                                    onOpenLogs = { navController.navigate(Routes.LOGS) }
+                                    onOpenLogs = { navController.navigate(Routes.LOGS) },
+                                    onOpenConnections = { navController.navigate(Routes.CONNECTIONS) }
                                 )
+                            }
+                            composable(
+                                route = Routes.CONNECTIONS,
+                                enterTransition = { slideInHorizontally(ExpressiveMotion.defaultSpatial()) { it / 3 } + fadeIn(ExpressiveMotion.fastEffects()) },
+                                exitTransition = { slideOutHorizontally(ExpressiveMotion.defaultSpatial()) { it / 3 } + fadeOut(ExpressiveMotion.fastEffects()) }
+                            ) {
+                                ConnectionsScreen(vm = connectionsVm, onBack = { navController.popBackStack() })
                             }
                             composable(
                                 route = Routes.LOGS,

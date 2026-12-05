@@ -1,5 +1,6 @@
 package com.mihomo.tproxy.ui
 
+import android.view.HapticFeedbackConstants
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.foundation.background
@@ -20,15 +21,18 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Dns
+import androidx.compose.material.icons.rounded.MyLocation
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Speed
 import androidx.compose.material3.Button
+import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -44,22 +48,26 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.mihomo.tproxy.core.ConfigComposer
 import com.mihomo.tproxy.model.NodeInfo
 import com.mihomo.tproxy.vm.NodesViewModel
+import kotlinx.coroutines.launch
 
 @Composable
 fun NodesScreen(vm: NodesViewModel) {
     val proxies by vm.proxiesState.collectAsStateWithLifecycle()
     val core by vm.coreState.collectAsStateWithLifecycle()
+    val testingNodes by vm.testingNodes.collectAsStateWithLifecycle()
     LaunchedEffect(Unit) { vm.refreshProxies() }
 
     var query by remember { mutableStateOf("") }
@@ -67,18 +75,40 @@ fun NodesScreen(vm: NodesViewModel) {
     var sortByDelay by remember { mutableStateOf(false) }
     var onlyAlive by remember { mutableStateOf(false) }
 
+    val listState = rememberLazyListState()
+    val scope = rememberCoroutineScope()
+    val view = LocalView.current
+
     val groups = proxies.groups
     if (groupIndex >= groups.size) groupIndex = 0
     val group = groups.getOrNull(groupIndex)
     val nodeMap = remember(proxies.nodes) { proxies.nodes.associateBy { it.name } }
     val cs = MaterialTheme.colorScheme
 
+    val names = group?.nodes ?: emptyList()
+    val filtered = remember(names, query, onlyAlive, sortByDelay, nodeMap) {
+        val base = names.asSequence()
+            .filter { !ConfigComposer.isJunkNode(it) }
+            .filter { query.isBlank() || it.contains(query, true) || regionCodeOf(it).contains(query, true) }
+            .filter { !onlyAlive || (nodeMap[it]?.delay ?: 0) > 0 }
+            .toList()
+        if (sortByDelay) {
+            base.sortedBy { val d = nodeMap[it]?.delay ?: 0; if (d <= 0) Int.MAX_VALUE else d }
+        } else {
+            base.sortedBy { if (nodeMap.containsKey(it)) 0 else 1 }
+        }
+    }
+    val selectedIndexInList = remember(filtered, group?.now) {
+        val now = group?.now.orEmpty()
+        if (now.isBlank()) -1 else filtered.indexOf(now)
+    }
+
     Column(
         modifier = Modifier
             .fillMaxWidth()
             .padding(horizontal = 20.dp)
     ) {
-        Spacer(Modifier.height(12.dp))
+        Spacer(Modifier.height(10.dp))
         Row(verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
                 Text("节点", style = MaterialTheme.typography.headlineMedium, color = cs.onSurface)
@@ -89,8 +119,8 @@ fun NodesScreen(vm: NodesViewModel) {
                 )
             }
             Button(
-                onClick = { vm.speedTestAll() },
-                enabled = core.coreRunning && !core.busy,
+                onClick = { group?.let { vm.speedTestGroup(it.name) } },
+                enabled = core.coreRunning && !core.busy && group != null,
                 shape = CircleShape,
                 contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp)
             ) {
@@ -104,7 +134,7 @@ fun NodesScreen(vm: NodesViewModel) {
             }
         }
 
-        Spacer(Modifier.height(14.dp))
+        Spacer(Modifier.height(12.dp))
 
         if (groups.isNotEmpty()) {
             LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -147,7 +177,7 @@ fun NodesScreen(vm: NodesViewModel) {
                     }
                 }
             }
-            Spacer(Modifier.height(12.dp))
+            Spacer(Modifier.height(10.dp))
         }
 
         // Pill search bar
@@ -177,7 +207,11 @@ fun NodesScreen(vm: NodesViewModel) {
 
         Spacer(Modifier.height(8.dp))
 
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
             FilterChip(
                 selected = sortByDelay,
                 onClick = { sortByDelay = !sortByDelay },
@@ -190,23 +224,28 @@ fun NodesScreen(vm: NodesViewModel) {
                 label = { Text("只看可用") },
                 shape = CircleShape
             )
-        }
-
-        Spacer(Modifier.height(6.dp))
-
-        val names = group?.nodes ?: emptyList()
-        val filtered = remember(names, query, onlyAlive, sortByDelay, nodeMap) {
-            val base = names.asSequence()
-                .filter { !ConfigComposer.isJunkNode(it) }
-                .filter { query.isBlank() || it.contains(query, true) || regionCodeOf(it).contains(query, true) }
-                .filter { !onlyAlive || (nodeMap[it]?.delay ?: 0) > 0 }
-                .toList()
-            if (sortByDelay) {
-                base.sortedBy { val d = nodeMap[it]?.delay ?: 0; if (d <= 0) Int.MAX_VALUE else d }
-            } else {
-                base.sortedBy { if (nodeMap.containsKey(it)) 0 else 1 }
+            Spacer(Modifier.weight(1f))
+            if (selectedIndexInList >= 0) {
+                FilledTonalIconButton(
+                    onClick = {
+                        view.performHapticFeedback(HapticFeedbackConstants.CONTEXT_CLICK)
+                        scope.launch {
+                            // +1 accounts for the group header item at index 0
+                            listState.animateScrollToItem(selectedIndexInList + 1)
+                        }
+                    },
+                    modifier = Modifier.size(34.dp)
+                ) {
+                    Icon(
+                        Icons.Rounded.MyLocation,
+                        contentDescription = "定位当前节点",
+                        modifier = Modifier.size(17.dp)
+                    )
+                }
             }
         }
+
+        Spacer(Modifier.height(4.dp))
 
         if (group == null) {
             EmptyStateCard(
@@ -216,6 +255,7 @@ fun NodesScreen(vm: NodesViewModel) {
             )
         } else {
             LazyColumn(
+                state = listState,
                 modifier = Modifier.fillMaxWidth(),
                 verticalArrangement = Arrangement.spacedBy(6.dp),
                 contentPadding = PaddingValues(bottom = 24.dp)
@@ -228,7 +268,7 @@ fun NodesScreen(vm: NodesViewModel) {
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Text(
-                            "${group.name} · ${group.type}",
+                            "${group.name} · ${groupTypeLabel(group.type)}",
                             style = MaterialTheme.typography.labelSmall,
                             color = cs.onSurfaceVariant,
                             modifier = Modifier.weight(1f)
@@ -249,7 +289,17 @@ fun NodesScreen(vm: NodesViewModel) {
                         name = name,
                         info = info,
                         selected = selected,
-                        onClick = { vm.select(group.name, name) }
+                        testing = name in testingNodes,
+                        onTestDelay = if (info != null && core.coreRunning) {
+                            {
+                                view.performHapticFeedback(HapticFeedbackConstants.CONTEXT_CLICK)
+                                vm.testSingleNode(name)
+                            }
+                        } else null,
+                        onClick = {
+                            view.performHapticFeedback(HapticFeedbackConstants.CONTEXT_CLICK)
+                            vm.select(group.name, name)
+                        }
                     )
                 }
             }
@@ -257,11 +307,21 @@ fun NodesScreen(vm: NodesViewModel) {
     }
 }
 
+private fun groupTypeLabel(type: String): String = when (type) {
+    "Selector" -> "手动选择"
+    "URLTest" -> "自动测速"
+    "Fallback" -> "故障转移"
+    "LoadBalance" -> "负载均衡"
+    else -> type
+}
+
 @Composable
 private fun ExpressiveNodeRow(
     name: String,
     info: NodeInfo?,
     selected: Boolean,
+    testing: Boolean,
+    onTestDelay: (() -> Unit)?,
     onClick: () -> Unit
 ) {
     val cs = MaterialTheme.colorScheme
@@ -313,13 +373,17 @@ private fun ExpressiveNodeRow(
                 )
                 Spacer(Modifier.height(2.dp))
                 Text(
-                    text = (info?.type ?: "GROUP") + (if (info != null && info.udp) " · UDP" else ""),
+                    text = (info?.type ?: "策略组") + (if (info != null && info.udp) " · UDP" else ""),
                     style = MaterialTheme.typography.bodySmall,
                     color = subFg
                 )
             }
             if (info != null) {
-                DelayBadge(info.delay)
+                DelayBadge(
+                    delay = info.delay,
+                    testing = testing,
+                    onClick = onTestDelay
+                )
             }
             if (selected) {
                 Spacer(Modifier.width(8.dp))

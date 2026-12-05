@@ -24,6 +24,7 @@ import androidx.compose.material.icons.rounded.Block
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Dns
 import androidx.compose.material.icons.rounded.FilterAlt
+import androidx.compose.material.icons.rounded.Hub
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.Layers
 import androidx.compose.material.icons.rounded.Memory
@@ -68,10 +69,12 @@ import java.util.Locale
 fun SettingsScreen(
     vm: SettingsViewModel,
     onOpenApps: () -> Unit,
-    onOpenLogs: () -> Unit
+    onOpenLogs: () -> Unit,
+    onOpenConnections: () -> Unit = {}
 ) {
     val s by vm.settings.collectAsStateWithLifecycle()
     val core by vm.coreState.collectAsStateWithLifecycle()
+    val conns by vm.connectionsState.collectAsStateWithLifecycle()
     val update by vm.updateState.collectAsStateWithLifecycle()
 
     var dialog by remember { mutableStateOf<String?>(null) }
@@ -135,6 +138,7 @@ fun SettingsScreen(
                 subtitle = modeLabel(s.mode),
                 leadingIcon = Icons.Rounded.Tune,
                 position = ExpressiveItemPosition.FIRST,
+                onClick = { dialog = "mode" },
                 trailing = {
                     TonalBadge(modeLabel(s.mode))
                 }
@@ -277,7 +281,7 @@ fun SettingsScreen(
                 position = ExpressiveItemPosition.FIRST,
                 trailing = {
                     TonalBadge(
-                        text = if (core.coreRunning) "RUNNING" else "STOPPED",
+                        text = if (core.coreRunning) "运行中" else "未运行",
                         containerColor = if (core.coreRunning) status.okContainer else cs.surfaceContainerHighest,
                         contentColor = if (core.coreRunning) status.onOkContainer else cs.onSurfaceVariant
                     )
@@ -303,6 +307,19 @@ fun SettingsScreen(
                 subtitle = s.logLevel,
                 position = ExpressiveItemPosition.MIDDLE,
                 onClick = { dialog = "log" }
+            )
+            ExpressiveListItem(
+                title = "活跃连接",
+                subtitle = if (core.coreRunning) {
+                    val mem = if (conns.memoryBytes > 0L) " · 内存 ${fmtBytes(conns.memoryBytes)}" else ""
+                    "${conns.totalCount} 条活跃连接$mem"
+                } else {
+                    "内核未运行"
+                },
+                leadingIcon = Icons.Rounded.Hub,
+                position = ExpressiveItemPosition.MIDDLE,
+                enabled = core.coreRunning,
+                onClick = onOpenConnections
             )
             ExpressiveListItem(
                 title = "实时内核日志",
@@ -461,6 +478,17 @@ fun SettingsScreen(
     }
 
     when (dialog) {
+        "mode" -> ChoiceDialog(
+            "默认模式",
+            listOf(
+                "rule" to "规则模式（智能分流）",
+                "global" to "全局代理",
+                "direct" to "全局直连"
+            ),
+            s.mode,
+            { dialog = null }
+        ) { vm.setMode(it) }
+
         "rule" -> ChoiceDialog(
             "分流规则",
             listOf(
