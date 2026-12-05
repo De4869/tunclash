@@ -293,7 +293,8 @@ class CoreRepository(
         val running = apiVersion != null || core.status()
         val version = apiVersion ?: (if (running) api.version() ?: "" else "")
         val savedMode = settingsRepo.settings.value.mode
-        val coreMode = if (running) (api.configs()?.optString("mode") ?: savedMode) else savedMode
+        val liveConfig = if (running) api.configs() else null
+        val coreMode = liveConfig?.optString("mode") ?: savedMode
         val (paused, effectiveMode) = resolvePauseState(running, coreMode, savedMode, settingsRepo.paused.value)
         if (settingsRepo.paused.value != paused) {
             settingsRepo.setPaused(paused)
@@ -325,10 +326,33 @@ class CoreRepository(
                 startedAt = startedAt
             )
         }
+        if (running) ensureUplinkBound(liveConfig)
         if (!light && running) {
             refreshProxies()
             refreshConnections()
         }
+    }
+
+    /**
+     * Pins mihomo's outbound interface to Android's current default network.
+     *
+     * On Android 14+/HyperOS a root TUN can make mihomo's `auto-detect-interface` come back
+     * empty ("Auto detect interface ... get empty name"), after which every dial fails with
+     * "no such device" and DNS stops resolving - the proxy then looks alive while nothing
+     * works. Android always knows the live uplink; pin it through the controller instead.
+     */
+    private fun ensureUplinkBound(liveConfig: org.json.JSONObject?) {
+        val uplink = NetworkRecovery.currentUplinkInterface(app)
+        if (!NetworkRecovery.isPhysicalUplink(uplink)) return
+        if (liveConfig?.optString("interface-name").orEmpty() == uplink) return
+        api.setInterfaceName(uplink)
+    }
+
+    /** Same, but without relying on a controller config snapshot (used right after start/reload). */
+    private fun bindPhysicalUplink(): Boolean {
+        val uplink = NetworkRecovery.currentUplinkInterface(app)
+        if (!NetworkRecovery.isPhysicalUplink(uplink)) return false
+        return api.setInterfaceName(uplink)
     }
 
     fun refreshAll() {
@@ -380,6 +404,8 @@ class CoreRepository(
                 return false
             }
             settingsRepo.setPaused(false)
+            // Bind the live uplink before anything dials; see ensureUplinkBound().
+            bindPhysicalUplink()
             val mode = settingsRepo.settings.value.mode
             api.setMode(mode)
             _coreState.update { it.copy(startedAt = System.currentTimeMillis(), paused = false, mode = mode) }
@@ -471,8 +497,10 @@ class CoreRepository(
                 val yaml = profileRepo.composeActive(::resolveUids)
                 if (writeValidated(yaml)) {
                     val ok = api.reloadConfig(CoreManager.CONFIG)
-                    if (ok && settingsRepo.paused.value) {
-                        api.setMode("direct")
+                    if (ok) {
+                        // A hot reload re-reads config.yaml, which resets interface-name to "".
+                        bindPhysicalUplink()
+                        if (settingsRepo.paused.value) api.setMode("direct")
                     }
                     emitMessage(if (ok) "配置已热重载" else "配置已写入，重启内核后生效")
                 }
@@ -515,6 +543,8 @@ class CoreRepository(
                     }
                 }
                 settingsRepo.setPaused(false)
+                // Reload path clears interface-name; re-pin it before reporting success.
+                if (reloaded) bindPhysicalUplink()
                 val mode = settingsRepo.settings.value.mode
                 api.setMode(mode)
                 delay(300)
@@ -609,53 +639,92 @@ class CoreRepository(
     }
 
     fun speedTestAll() {
-        val group = _proxiesState.value.groups.firstOrNull { it.name == ConfigComposer.TARGET }
-            ?: _proxiesState.value.groups.firstOrNull { it.type == "Selector" }
-        if (group == null) {
-            emitMessage("还没有可测速的策略组")
-            return
+        scope.launch {
+            if (_proxiesState.value.groups.isEmpty()) refreshProxies()
+            val group = _proxiesState.value.groups.firstOrNull { it.name == ConfigComposer.TARGET }
+                ?: _proxiesState.value.groups.firstOrNull { it.type == "Selector" }
+            if (group == null) {
+                emitMessage(if (coreReachable()) "还没有可测速的策略组，请先导入订阅" else "内核未启动，请先开启代理")
+                return@launch
+            }
+            runSpeedTest(group.name, autoSelectBest = true)
         }
-        speedTestGroup(group.name, autoSelectBest = true)
     }
 
     fun speedTestGroup(groupName: String, autoSelectBest: Boolean = false) {
-        scope.launch {
-            _coreState.update { it.copy(busy = true) }
-            try {
-                val res = api.groupDelay(groupName, timeoutMs = 3000)
-                if (res == null) {
-                    emitMessage("测速失败，请确认内核在运行")
-                    return@launch
-                }
-                val delays = HashMap<String, Int>()
-                val keys = res.keys()
-                while (keys.hasNext()) {
-                    val k = keys.next()
-                    delays[k] = res.optInt(k, 0)
-                }
-                _proxiesState.update { st ->
-                    st.copy(nodes = st.nodes.map { n ->
-                        val d = delays[n.name]
-                        if (d == null) n else n.copy(delay = d, alive = d > 0)
-                    })
-                }
-                val aliveDelays = delays.filter { it.value > 0 && !ConfigComposer.isJunkNode(it.key) }
-                val best = aliveDelays.minByOrNull { it.value }
-                if (best != null) {
-                    if (autoSelectBest) {
-                        api.select(groupName, best.key)
-                        delay(200)
-                        refreshProxies()
-                        emitMessage("已自动选择最快节点：${best.key} · ${best.value}ms")
-                    } else {
-                        emitMessage("测速完成：${aliveDelays.size} 个可用 · 最快 ${best.value}ms")
-                    }
-                } else {
-                    emitMessage("全部节点超时，请检查订阅或网络")
-                }
-            } finally {
-                _coreState.update { it.copy(busy = false) }
+        scope.launch { runSpeedTest(groupName, autoSelectBest) }
+    }
+
+    private fun coreReachable(): Boolean = api.version() != null || core.status()
+
+    /**
+     * Tests every member of [groupName] via mihomo's `/group/{name}/delay`.
+     *
+     * mihomo applies the `timeout` query parameter to the WHOLE group round (context deadline)
+     * and answers 504 when nothing responded, so the old null-check reported "请确认内核在运行"
+     * even for a healthy kernel. Keep the HTTP status and say what really happened; 8s also
+     * gives slow-but-alive nodes a fair chance in large/nested groups.
+     */
+    private suspend fun runSpeedTest(groupName: String, autoSelectBest: Boolean) {
+        _coreState.update { it.copy(busy = true) }
+        try {
+            if (_proxiesState.value.groups.isEmpty()) refreshProxies()
+            val probeTimeoutMs = 8000
+            val probe = api.groupDelayResult(groupName, timeoutMs = probeTimeoutMs)
+            if (probe == null) {
+                emitMessage(
+                    if (coreReachable()) "测速请求没有响应，请重启内核后再试"
+                    else "内核未启动，请先开启代理"
+                )
+                return
             }
+            when {
+                probe.status == 401 -> {
+                    emitMessage("内核 API 鉴权失败，请在设置里重启内核")
+                    return
+                }
+                probe.status == 404 -> {
+                    emitMessage("策略组「$groupName」不存在，请重新切换订阅")
+                    return
+                }
+                probe.status == 504 || probe.status == 408 -> {
+                    emitMessage("测速超时：所有节点在 ${probeTimeoutMs / 1000} 秒内都没响应，请检查节点或订阅")
+                    return
+                }
+                !probe.ok -> {
+                    emitMessage("测速失败（HTTP ${probe.status}），请查看内核日志")
+                    return
+                }
+            }
+            val res = probe.body ?: org.json.JSONObject()
+            val delays = HashMap<String, Int>()
+            val keys = res.keys()
+            while (keys.hasNext()) {
+                val k = keys.next()
+                delays[k] = res.optInt(k, 0)
+            }
+            _proxiesState.update { st ->
+                st.copy(nodes = st.nodes.map { n ->
+                    val d = delays[n.name]
+                    if (d == null) n else n.copy(delay = d, alive = d > 0)
+                })
+            }
+            val aliveDelays = delays.filter { it.value > 0 && !ConfigComposer.isJunkNode(it.key) }
+            val best = aliveDelays.minByOrNull { it.value }
+            if (best != null) {
+                if (autoSelectBest) {
+                    api.select(groupName, best.key)
+                    delay(200)
+                    refreshProxies()
+                    emitMessage("已自动选择最快节点：${best.key} · ${best.value}ms")
+                } else {
+                    emitMessage("测速完成：${aliveDelays.size} 个可用 · 最快 ${best.value}ms")
+                }
+            } else {
+                emitMessage("全部节点超时，请检查订阅或网络")
+            }
+        } finally {
+            _coreState.update { it.copy(busy = false) }
         }
     }
 
