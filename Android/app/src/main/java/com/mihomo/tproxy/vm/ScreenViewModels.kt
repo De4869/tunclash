@@ -197,6 +197,7 @@ class SettingsViewModel(
     fun updateCore() = coreRepo.updateCore()
     fun checkAppUpdate() = coreRepo.checkAppUpdate()
     fun refreshDiagnostics() = coreRepo.refreshDiagnostics()
+    fun emitMessage(msg: String) = coreRepo.emitMessage(msg)
     fun exportDiagnostics(onReady: (String) -> Unit) = coreRepo.exportDiagnosticsReport(onReady)
     fun dismissAppUpdate() = coreRepo.dismissAppUpdate()
     fun restartCore() = coreRepo.restartCore()

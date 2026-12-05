@@ -698,16 +698,17 @@ class CoreRepository(
             val uplink = NetworkRecovery.currentUplinkInterface(app)
             val liveCfg = api.configs()
             val bound = liveCfg?.optString("interface-name").orEmpty()
+            val dir = CoreManager.DIR
             val sh = RootShell.exec(
-                "D=$DIR; " +
-                    "echo core=$(cat $D/.version 2>/dev/null); " +
-                    "echo running=$(sh $D/ctl.sh status 2>/dev/null); " +
-                    "echo rules=$(ip rule show 2>/dev/null | grep -c 'lookup 2022'); " +
-                    "echo routes=$(ip route show table 2022 2>/dev/null | wc -l | tr -d ' '); " +
-                    "echo tun=$(ip -o link show 2>/dev/null | sed -n 's/^[0-9]*: \([^:@]*\).*/\1/p' | grep -E '^(tun|utun|wg|sing)' | tr '\n' ','); " +
-                    "echo logkb=$(( $(wc -c < $D/logs/core.log 2>/dev/null || echo 0) / 1024 )); " +
-                    "echo backup=$(test -s $D/bin/mihomo.prev.gz && echo yes || echo no); " +
-                    "echo ctl=$(sha256sum $D/ctl.sh 2>/dev/null | cut -c1-12)",
+                "D=" + dir + "; " +
+                    "echo core=\$(cat \$D/.version 2>/dev/null); " +
+                    "echo running=\$(sh \$D/ctl.sh status 2>/dev/null); " +
+                    "echo rules=\$(ip rule show 2>/dev/null | grep -c 'lookup 2022'); " +
+                    "echo routes=\$(ip route show table 2022 2>/dev/null | wc -l | tr -d ' '); " +
+                    "echo tun=\$(ip -o link show 2>/dev/null | cut -d: -f2 | cut -d@ -f1 | grep -E '^(tun|utun|wg|sing)' | tr '\\n' ','); " +
+                    "echo logkb=\$(( \$(wc -c < \$D/logs/core.log 2>/dev/null || echo 0) / 1024 )); " +
+                    "echo backup=\$(test -s \$D/bin/mihomo.prev.gz && echo yes || echo no); " +
+                    "echo ctl=\$(sha256sum \$D/ctl.sh 2>/dev/null | cut -c1-12)",
                 25
             ).out
             val kv = sh.lines().mapNotNull { line ->
