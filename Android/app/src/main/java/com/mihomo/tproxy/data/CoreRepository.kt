@@ -1,0 +1,802 @@
+package com.mihomo.tproxy.data
+
+import android.app.Application
+import com.mihomo.tproxy.BuildConfig
+import com.mihomo.tproxy.core.ConfigComposer
+import com.mihomo.tproxy.core.CoreManager
+import com.mihomo.tproxy.core.CoreUpdater
+import com.mihomo.tproxy.core.MihomoApi
+import com.mihomo.tproxy.core.NetworkMonitor
+import com.mihomo.tproxy.core.NetworkRecovery
+import com.mihomo.tproxy.core.RootShell
+import com.mihomo.tproxy.model.CoreUiState
+import com.mihomo.tproxy.model.GroupInfo
+import com.mihomo.tproxy.model.NodeInfo
+import com.mihomo.tproxy.model.PlatformResult
+import com.mihomo.tproxy.model.PlatformTarget
+import com.mihomo.tproxy.model.ProxiesUiState
+import com.mihomo.tproxy.model.ProxySettings
+import com.mihomo.tproxy.model.TrafficSample
+import com.mihomo.tproxy.model.TrafficUiState
+import com.mihomo.tproxy.model.UpdateUiState
+import com.mihomo.tproxy.model.resolvePauseState
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import org.json.JSONObject
+import java.net.HttpURLConnection
+import java.net.InetSocketAddress
+import java.net.Proxy
+import java.net.URL
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+
+/**
+ * Single source of truth for Mihomo runtime control, local controller HTTP calls,
+ * live traffic/log streams, platform checks, updates, and network handoff recovery.
+ */
+class CoreRepository(
+    private val app: Application,
+    private val settingsRepo: SettingsRepository,
+    private val profileRepo: ProfileRepository,
+    val core: CoreManager = CoreManager(app),
+    val api: MihomoApi = MihomoApi(settingsRepo.secret)
+) {
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+    val bundledCoreVersion: String get() = core.bundledVersion()
+
+    private val _coreState = MutableStateFlow(
+        CoreUiState(
+            mode = settingsRepo.settings.value.mode,
+            paused = settingsRepo.paused.value
+        )
+    )
+    val coreState: StateFlow<CoreUiState> = _coreState.asStateFlow()
+
+    private val _proxiesState = MutableStateFlow(ProxiesUiState())
+    val proxiesState: StateFlow<ProxiesUiState> = _proxiesState.asStateFlow()
+
+    private val _trafficState = MutableStateFlow(
+        settingsRepo.trafficTotals.value.let { (up, down) ->
+            TrafficUiState(upTotal = up, downTotal = down)
+        }
+    )
+    val trafficState: StateFlow<TrafficUiState> = _trafficState.asStateFlow()
+
+    private val _logsState = MutableStateFlow<List<String>>(emptyList())
+    val logsState: StateFlow<List<String>> = _logsState.asStateFlow()
+
+    private val _platformsState = MutableStateFlow<List<PlatformResult>>(emptyList())
+    val platformsState: StateFlow<List<PlatformResult>> = _platformsState.asStateFlow()
+
+    private val _updateState = MutableStateFlow(UpdateUiState())
+    val updateState: StateFlow<UpdateUiState> = _updateState.asStateFlow()
+
+    private val _messages = MutableSharedFlow<String>(extraBufferCapacity = 16)
+    val messages: SharedFlow<String> = _messages.asSharedFlow()
+
+    private val logBufferLock = Any()
+    private val logRingBuffer = ArrayDeque<String>(400)
+    @Volatile
+    private var logDirty = false
+
+    @Volatile
+    private var isForeground = true
+
+    @Volatile
+    private var lastTrafficPersistMs = 0L
+
+    private var trafficJob: Job? = null
+    private var logJob: Job? = null
+    private var logFlushJob: Job? = null
+    private var pollJob: Job? = null
+
+    private val networkMonitor = NetworkMonitor(app, scope) { snap ->
+        handleNetworkSwitch(snap.transportLabel)
+    }
+
+    private val platformTargets = listOf(
+        PlatformTarget("Google", "google", "https://www.google.com/generate_204"),
+        PlatformTarget("YouTube", "youtube", "https://www.youtube.com/generate_204"),
+        PlatformTarget("ChatGPT", "chatgpt", "https://chatgpt.com/cdn-cgi/trace"),
+        PlatformTarget("GitHub", "github", "https://github.com/favicon.ico"),
+        PlatformTarget("Netflix", "netflix", "https://www.netflix.com/"),
+        PlatformTarget("Telegram", "telegram", "https://telegram.org/"),
+        PlatformTarget("X / Twitter", "x", "https://x.com/"),
+        PlatformTarget("Spotify", "spotify", "https://open.spotify.com/"),
+        PlatformTarget("Instagram", "instagram", "https://www.instagram.com/"),
+        PlatformTarget("百度（直连）", "baidu", "https://www.baidu.com", direct = true)
+    )
+
+    init {
+        networkMonitor.start()
+        scope.launch { bootstrap() }
+    }
+
+    fun emitMessage(msg: String) {
+        _messages.tryEmit(msg)
+    }
+
+    fun setForeground(active: Boolean) {
+        if (isForeground == active) return
+        isForeground = active
+        if (active) {
+            if (_coreState.value.ready && _coreState.value.rootOk) {
+                scope.launch {
+                    refreshStatus(light = true)
+                    startPolling()
+                    if (_coreState.value.coreRunning) startStreams()
+                }
+            }
+        } else {
+            stopBackgroundLoops()
+            persistTrafficNow()
+        }
+    }
+
+    private fun stopBackgroundLoops() {
+        pollJob?.cancel(); pollJob = null
+        trafficJob?.cancel(); trafficJob = null
+        logJob?.cancel(); logJob = null
+        logFlushJob?.cancel(); logFlushJob = null
+    }
+
+    private fun persistTrafficNow() {
+        val t = _trafficState.value
+        settingsRepo.saveTrafficTotals(t.upTotal, t.downTotal)
+        lastTrafficPersistMs = System.currentTimeMillis()
+    }
+
+    fun resetTrafficTotals() {
+        settingsRepo.resetTrafficTotals()
+        _trafficState.update { it.copy(upTotal = 0L, downTotal = 0L, history = emptyList()) }
+        emitMessage("累计流量已清零")
+    }
+
+    private suspend fun bootstrap() {
+        profileRepo.refreshNodeCounts()
+        val root = RootShell.hasRoot()
+        _coreState.update { it.copy(rootOk = root, ready = true) }
+        if (!root) return
+        if (!ensureInstalled()) return
+        refreshStatus()
+        if (isForeground) {
+            startStreams()
+            startPolling()
+        }
+    }
+
+    private fun startPolling() {
+        if (pollJob?.isActive == true) return
+        pollJob = scope.launch {
+            var tick = 0
+            while (isActive && isForeground) {
+                delay(3000)
+                if (!isForeground) break
+                refreshStatus(light = true)
+                tick++
+                if (tick % 2 == 0 && _coreState.value.coreRunning) refreshProxies()
+            }
+        }
+    }
+
+    private suspend fun ensureInstalled(): Boolean {
+        val installed = core.installedVersion()
+        if (installed.isNotBlank() && core.binaryExists()) {
+            core.syncControlScript()
+            return true
+        }
+        _coreState.update { it.copy(installing = "安装内核…") }
+        val r = core.installCore { step -> _coreState.update { it.copy(installing = step) } }
+        _coreState.update { it.copy(installing = null) }
+        if (r.isFailure) {
+            emitMessage(r.exceptionOrNull()?.message ?: "内核安装失败")
+            return false
+        }
+        return true
+    }
+
+    fun retryRoot() {
+        scope.launch {
+            RootShell.invalidate()
+            _coreState.update { it.copy(installing = "检查 Root 权限…") }
+            val ok = RootShell.hasRoot()
+            _coreState.update { it.copy(rootOk = ok, installing = null) }
+            if (!ok) {
+                emitMessage("仍未获得 Root 权限，请在 KernelSU 中允许本应用")
+                return@launch
+            }
+            if (ensureInstalled()) {
+                refreshStatus()
+                if (isForeground) {
+                    startStreams()
+                    startPolling()
+                }
+            }
+        }
+    }
+
+    private suspend fun handleNetworkSwitch(transportLabel: String) {
+        if (!_coreState.value.coreRunning && api.version() == null) return
+        val res = NetworkRecovery.recover(api, transportLabel)
+        refreshProxies()
+        val secs = String.format(Locale.US, "%.1fs", res.elapsedMs / 1000.0)
+        val msg = "已切换至${transportLabel}，连接已重建 ($secs)"
+        _coreState.update { it.copy(lastNetworkEvent = msg) }
+        emitMessage(msg)
+    }
+
+    fun refreshStatus(light: Boolean = false) {
+        val apiVersion = api.version()
+        val running = apiVersion != null || core.status()
+        val version = apiVersion ?: (if (running) api.version() ?: "" else "")
+        val savedMode = settingsRepo.settings.value.mode
+        val coreMode = if (running) (api.configs()?.optString("mode") ?: savedMode) else savedMode
+        val (paused, effectiveMode) = resolvePauseState(running, coreMode, savedMode, settingsRepo.paused.value)
+        if (settingsRepo.paused.value != paused) {
+            settingsRepo.setPaused(paused)
+        }
+        if (running && !_coreState.value.coreRunning) {
+            _coreState.update { it.copy(startedAt = System.currentTimeMillis()) }
+            if (isForeground) startStreams()
+            refreshProxies()
+        }
+        if (!running) {
+            trafficJob?.cancel(); trafficJob = null
+            logJob?.cancel(); logJob = null
+            logFlushJob?.cancel(); logFlushJob = null
+            _trafficState.update { it.copy(upSpeed = 0L, downSpeed = 0L) }
+        }
+        _coreState.update {
+            it.copy(
+                coreRunning = running,
+                version = version,
+                mode = effectiveMode,
+                paused = paused
+            )
+        }
+        if (!light && running) refreshProxies()
+    }
+
+    fun refreshAll() {
+        scope.launch {
+            refreshStatus()
+            refreshProxies()
+        }
+    }
+
+    private fun resolveUids(packages: Set<String>): Set<Int> {
+        val pm = app.packageManager
+        return packages.mapNotNull { p ->
+            runCatching { pm.getApplicationInfo(p, 0).uid }.getOrNull()
+        }.toSet()
+    }
+
+    private fun writeValidated(yaml: String): Boolean {
+        val (ok, out) = core.validateConfig(yaml)
+        if (!ok) {
+            val line = out.lines().firstOrNull { it.contains("fatal", true) || it.contains("error", true) }
+                ?: out.lines().lastOrNull { it.isNotBlank() } ?: ""
+            val clean = line.substringAfter("msg=", line).trim().trim('"')
+            emitMessage("配置校验未通过：" + clean.take(120))
+            return false
+        }
+        if (!core.writeConfig(yaml)) {
+            emitMessage("写入配置失败")
+            return false
+        }
+        return true
+    }
+
+    private fun startEngine(): Boolean {
+        if (api.version() == null && !core.status()) {
+            val yaml = profileRepo.composeActive(::resolveUids)
+            if (!writeValidated(yaml)) return false
+            val r = core.start()
+            if (!r.ok) {
+                emitMessage("启动失败: " + r.message)
+                return false
+            }
+            var ok = false
+            for (i in 0 until 40) {
+                if (api.version() != null) { ok = true; break }
+                Thread.sleep(120)
+            }
+            if (!ok) {
+                emitMessage("内核未响应，请查看日志")
+                return false
+            }
+            settingsRepo.setPaused(false)
+            val mode = settingsRepo.settings.value.mode
+            api.setMode(mode)
+            _coreState.update { it.copy(startedAt = System.currentTimeMillis(), paused = false, mode = mode) }
+            if (isForeground) startStreams()
+            refreshProxies()
+            return true
+        }
+        return true
+    }
+
+    fun toggleProxy() {
+        scope.launch {
+            _coreState.update { it.copy(busy = true) }
+            try {
+                val running = api.version() != null || core.status()
+                if (!running) {
+                    settingsRepo.setPaused(false)
+                    if (startEngine()) emitMessage("代理已开启")
+                } else {
+                    val paused = _coreState.value.paused || settingsRepo.paused.value
+                    val target = if (paused) settingsRepo.settings.value.mode else "direct"
+                    val ok = api.setMode(target)
+                    if (ok) {
+                        settingsRepo.setPaused(!paused)
+                    }
+                    emitMessage(if (paused) "代理已恢复" else "代理已暂停（内核仍在运行）")
+                }
+                refreshStatus(light = true)
+            } finally {
+                _coreState.update { it.copy(busy = false) }
+            }
+        }
+    }
+
+    fun stopCore() {
+        scope.launch {
+            settingsRepo.setPaused(false)
+            persistTrafficNow()
+            core.stop()
+            _trafficState.update { it.copy(upSpeed = 0L, downSpeed = 0L) }
+            _proxiesState.value = ProxiesUiState()
+            _coreState.update {
+                it.copy(
+                    coreRunning = false,
+                    paused = false,
+                    mode = settingsRepo.settings.value.mode
+                )
+            }
+            emitMessage("内核已停止")
+        }
+    }
+
+    fun restartCore() {
+        scope.launch {
+            core.stop()
+            delay(300)
+            if (startEngine()) emitMessage("已重启") else emitMessage("重启失败")
+            refreshStatus()
+        }
+    }
+
+    fun setMode(mode: String) {
+        scope.launch {
+            settingsRepo.setPaused(false)
+            val next = settingsRepo.settings.value.copy(mode = mode)
+            settingsRepo.updateSettings(next)
+            if (api.version() != null || core.status()) api.setMode(mode)
+            _coreState.update { it.copy(mode = mode, paused = false) }
+            emitMessage(
+                when (mode) {
+                    "global" -> "全局代理"
+                    "direct" -> "全局直连"
+                    else -> "规则模式"
+                }
+            )
+        }
+    }
+
+    fun applySettings(s: ProxySettings) {
+        scope.launch {
+            settingsRepo.updateSettings(s)
+            if (api.version() != null || core.status()) {
+                val yaml = profileRepo.composeActive(::resolveUids)
+                if (writeValidated(yaml)) {
+                    val ok = api.reloadConfig(CoreManager.CONFIG)
+                    if (ok && settingsRepo.paused.value) {
+                        api.setMode("direct")
+                    }
+                    emitMessage(if (ok) "配置已热重载" else "配置已写入，重启内核后生效")
+                }
+            }
+        }
+    }
+
+    fun setBootStart(enabled: Boolean) {
+        scope.launch {
+            val next = settingsRepo.settings.value.copy(bootStart = enabled)
+            settingsRepo.updateSettings(next)
+            core.setBootStart(enabled, next)
+            emitMessage(if (enabled) "已设置开机自启" else "已关闭开机自启")
+        }
+    }
+
+    fun activateProfile(id: String) {
+        settingsRepo.setActiveId(id)
+        _coreState.update { it.copy(busy = true) }
+        scope.launch {
+            try {
+                val name = settingsRepo.profile(id)?.name ?: ""
+                if (api.version() == null && !core.status()) {
+                    if (startEngine()) emitMessage("已切换到「$name」") else emitMessage("启动失败，请查看日志")
+                    return@launch
+                }
+                val yaml = profileRepo.composeActive(::resolveUids)
+                if (!writeValidated(yaml)) {
+                    emitMessage("切换失败：新配置未通过校验，已保留原配置")
+                    return@launch
+                }
+                val reloaded = api.reloadConfig(CoreManager.CONFIG)
+                delay(600)
+                if (!reloaded) {
+                    core.stop()
+                    delay(400)
+                    if (!startEngine()) {
+                        emitMessage("切换失败：内核重启失败")
+                        return@launch
+                    }
+                }
+                settingsRepo.setPaused(false)
+                val mode = settingsRepo.settings.value.mode
+                api.setMode(mode)
+                delay(300)
+                refreshProxies()
+                _coreState.update { it.copy(mode = mode, paused = false) }
+                emitMessage("已切换到「$name」· ${_proxiesState.value.nodes.size} 个节点")
+            } finally {
+                _coreState.update { it.copy(busy = false) }
+            }
+        }
+    }
+
+    fun refreshProxies() {
+        val j = api.proxies()?.optJSONObject("proxies") ?: return
+        val groups = mutableListOf<GroupInfo>()
+        val nodes = mutableListOf<NodeInfo>()
+        val it = j.keys()
+        while (it.hasNext()) {
+            val name = it.next()
+            val o = j.optJSONObject(name) ?: continue
+            val type = o.optString("type")
+            val all = o.optJSONArray("all")
+            if (all != null) {
+                val members = (0 until all.length()).map { i -> all.optString(i) }
+                groups += GroupInfo(name = name, type = type, now = o.optString("now"), nodes = members)
+            } else {
+                val history = o.optJSONArray("history")
+                var d = 0
+                var alive = o.optBoolean("alive", true)
+                if (history != null && history.length() > 0) {
+                    val last = history.optJSONObject(history.length() - 1)
+                    d = last?.optInt("delay", 0) ?: 0
+                    alive = d > 0
+                }
+                nodes += NodeInfo(name = name, type = type, delay = d, alive = alive, udp = o.optBoolean("udp", false))
+            }
+        }
+        val order = { g: GroupInfo ->
+            when {
+                g.name == ConfigComposer.TARGET -> 0
+                g.name == "GLOBAL" -> 9
+                g.type == "Selector" -> 1
+                g.name == ConfigComposer.AUTO -> 2
+                else -> 3
+            }
+        }
+        _proxiesState.value = ProxiesUiState(groups = groups.sortedBy(order), nodes = nodes)
+        profileRepo.syncMergedNodeCount(nodes.size)
+    }
+
+    fun selectNode(group: String, node: String) {
+        scope.launch {
+            api.select(group, node)
+            delay(120)
+            refreshProxies()
+            emitMessage("已切换: $node")
+        }
+    }
+
+    fun speedTestAll() {
+        scope.launch {
+            _coreState.update { it.copy(busy = true) }
+            try {
+                val group = _proxiesState.value.groups.firstOrNull { it.name == ConfigComposer.TARGET }
+                    ?: _proxiesState.value.groups.firstOrNull { it.type == "Selector" }
+                if (group == null) {
+                    emitMessage("还没有可测速的策略组")
+                    return@launch
+                }
+                val res = api.groupDelay(group.name, timeoutMs = 3000)
+                if (res == null) {
+                    emitMessage("测速失败，请确认内核在运行")
+                    return@launch
+                }
+                val delays = HashMap<String, Int>()
+                val keys = res.keys()
+                while (keys.hasNext()) {
+                    val k = keys.next()
+                    delays[k] = res.optInt(k, 0)
+                }
+                _proxiesState.update { st ->
+                    st.copy(nodes = st.nodes.map { n ->
+                        val d = delays[n.name]
+                        if (d == null) n else n.copy(delay = d, alive = d > 0)
+                    })
+                }
+                val best = delays.filter { it.value > 0 && !ConfigComposer.isJunkNode(it.key) }
+                    .minByOrNull { it.value }
+                if (best != null) {
+                    api.select(group.name, best.key)
+                    delay(200)
+                    refreshProxies()
+                    emitMessage("已自动选择最快节点：${best.key} · ${best.value}ms")
+                } else {
+                    emitMessage("全部节点超时，请检查订阅或网络")
+                }
+            } finally {
+                _coreState.update { it.copy(busy = false) }
+            }
+        }
+    }
+
+    fun testPlatforms() {
+        scope.launch {
+            if (!_coreState.value.coreRunning) {
+                emitMessage("请先开启代理再检测")
+                return@launch
+            }
+            _platformsState.value = platformTargets.map {
+                PlatformResult(it.name, it.iconKey, hostOf(it.url), "testing")
+            }
+            val jobs = platformTargets.map { t ->
+                scope.launch {
+                    val start = System.currentTimeMillis()
+                    var ok = false
+                    try {
+                        val url = URL(t.url)
+                        val conn = (if (t.direct) {
+                            url.openConnection()
+                        } else {
+                            url.openConnection(Proxy(Proxy.Type.HTTP, InetSocketAddress("127.0.0.1", 7890)))
+                        }) as HttpURLConnection
+                        conn.connectTimeout = 6000
+                        conn.readTimeout = 8000
+                        conn.instanceFollowRedirects = false
+                        conn.requestMethod = "GET"
+                        conn.setRequestProperty("User-Agent", "Mozilla/5.0 (Linux; Android 15)")
+                        val code = conn.responseCode
+                        conn.disconnect()
+                        ok = code in 200..499
+                    } catch (_: Exception) {
+                        ok = false
+                    }
+                    val ms = System.currentTimeMillis() - start
+                    _platformsState.update { list ->
+                        list.map { r ->
+                            if (r.name == t.name) r.copy(state = if (ok) "ok" else "fail", ms = ms) else r
+                        }
+                    }
+                }
+            }
+            jobs.forEach { it.join() }
+            val okCount = _platformsState.value.count { it.state == "ok" }
+            emitMessage("检测完成：$okCount/${platformTargets.size} 可用")
+        }
+    }
+
+    private fun hostOf(url: String): String = runCatching { URL(url).host }.getOrDefault(url)
+
+    fun checkCoreUpdate() {
+        scope.launch {
+            val running = _coreState.value.coreRunning
+            emitMessage("正在检查更新…")
+            val rel = CoreUpdater.check(running)
+            if (rel == null) {
+                emitMessage("检查失败：无法访问 GitHub（可先开启代理再试）")
+                return@launch
+            }
+            val current = core.installedVersion().ifBlank { core.bundledVersion() }
+            if (CoreUpdater.isNewer(rel.version, current)) {
+                _updateState.update { it.copy(coreUpdateVersion = rel.version, coreUpdateUrl = rel.url) }
+                emitMessage("发现新内核 ${rel.version}")
+            } else {
+                _updateState.update { it.copy(coreUpdateVersion = "", coreUpdateUrl = "") }
+                emitMessage("已是最新版本 $current")
+            }
+        }
+    }
+
+    fun updateCore() {
+        val url = _updateState.value.coreUpdateUrl
+        val version = _updateState.value.coreUpdateVersion
+        if (url.isBlank() || version.isBlank()) return
+        scope.launch {
+            _updateState.update { it.copy(updatingCore = true, coreUpdateProgress = 0) }
+            try {
+                val gz = CoreUpdater.download(url, _coreState.value.coreRunning) { p ->
+                    _updateState.update { it.copy(coreUpdateProgress = p) }
+                }
+                if (gz == null) {
+                    emitMessage("下载失败，请检查网络或先开启代理")
+                    return@launch
+                }
+                emitMessage("正在安装 $version")
+                if (!core.installBinaryGz(gz, version)) {
+                    emitMessage("安装失败（写入内核失败）")
+                    return@launch
+                }
+                core.stop()
+                delay(400)
+                if (startEngine()) {
+                    _updateState.update { it.copy(coreUpdateVersion = "", coreUpdateUrl = "") }
+                    emitMessage("内核已更新到 $version")
+                } else {
+                    emitMessage("内核已替换，但启动失败，请查看日志")
+                }
+            } finally {
+                _updateState.update { it.copy(updatingCore = false) }
+            }
+        }
+    }
+
+    fun checkAppUpdate() {
+        emitMessage("正在检查更新…")
+        scope.launch {
+            _coreState.update { it.copy(busy = true) }
+            try {
+                val current = BuildConfig.VERSION_NAME
+                val rel = CoreUpdater.latestRelease("De4869/tunclash", true)
+                    ?: CoreUpdater.latestRelease("De4869/tunclash", false)
+                if (rel != null) {
+                    val latest = rel.tag.trim().removePrefix("v")
+                    if (latest == current) {
+                        _updateState.update {
+                            it.copy(appUpdateChecked = true, appUpdateLatest = current, appUpdateVersion = "", appUpdateError = "")
+                        }
+                        emitMessage("已是最新版本 v$current")
+                    } else {
+                        _updateState.update {
+                            it.copy(
+                                appUpdateChecked = true,
+                                appUpdateLatest = "",
+                                appUpdateVersion = latest,
+                                appUpdateNotes = rel.notes,
+                                appUpdateUrl = rel.apkUrl,
+                                appUpdateError = ""
+                            )
+                        }
+                    }
+                    return@launch
+                }
+                val tag = CoreUpdater.tagFromRedirect("De4869/tunclash", true)
+                    ?: CoreUpdater.tagFromRedirect("De4869/tunclash", false)
+                if (tag != null) {
+                    val latest = tag.trim().removePrefix("v")
+                    if (latest == current) {
+                        _updateState.update {
+                            it.copy(appUpdateChecked = true, appUpdateLatest = current, appUpdateVersion = "", appUpdateError = "")
+                        }
+                        emitMessage("已是最新版本 v$current")
+                    } else {
+                        _updateState.update {
+                            it.copy(
+                                appUpdateChecked = true,
+                                appUpdateLatest = "",
+                                appUpdateVersion = latest,
+                                appUpdateNotes = "",
+                                appUpdateUrl = "",
+                                appUpdateError = ""
+                            )
+                        }
+                    }
+                } else {
+                    _updateState.update { it.copy(appUpdateChecked = true, appUpdateError = "检查失败，请检查网络") }
+                    emitMessage("检查更新失败，请检查网络后重试")
+                }
+            } finally {
+                _coreState.update { it.copy(busy = false) }
+            }
+        }
+    }
+
+    fun dismissAppUpdate() {
+        _updateState.update { it.copy(appUpdateVersion = "") }
+    }
+
+    private fun startStreams() {
+        if (!isForeground) return
+        if (trafficJob?.isActive != true) {
+            trafficJob = scope.launch {
+                while (isActive && isForeground) {
+                    if (api.version() != null) {
+                        api.stream("/traffic") { line ->
+                            if (!isForeground) return@stream false
+                            runCatching {
+                                val o = JSONObject(line)
+                                val up = o.optLong("up", 0)
+                                val down = o.optLong("down", 0)
+                                val sample = TrafficSample(up = up, down = down)
+                                _trafficState.update {
+                                    val nextHistory = (it.history + sample).takeLast(40)
+                                    it.copy(
+                                        upSpeed = up,
+                                        downSpeed = down,
+                                        upTotal = it.upTotal + up,
+                                        downTotal = it.downTotal + down,
+                                        history = nextHistory
+                                    )
+                                }
+                                val now = System.currentTimeMillis()
+                                if (now - lastTrafficPersistMs >= 15_000L) {
+                                    persistTrafficNow()
+                                }
+                            }
+                            isForeground
+                        }
+                    }
+                    delay(1500)
+                }
+            }
+        }
+        if (logFlushJob?.isActive != true) {
+            logFlushJob = scope.launch {
+                while (isActive && isForeground) {
+                    delay(150)
+                    if (logDirty) {
+                        val snapshot = synchronized(logBufferLock) {
+                            logDirty = false
+                            logRingBuffer.toList()
+                        }
+                        _logsState.value = snapshot
+                    }
+                }
+            }
+        }
+        if (logJob?.isActive != true) {
+            logJob = scope.launch {
+                val timeFmt = SimpleDateFormat("HH:mm:ss", Locale.getDefault())
+                while (isActive && isForeground) {
+                    if (api.version() != null) {
+                        api.stream("/logs?level=" + settingsRepo.settings.value.logLevel) { line ->
+                            if (!isForeground) return@stream false
+                            runCatching {
+                                val o = JSONObject(line)
+                                val payload = o.optString("payload")
+                                if (payload.isNotBlank()) {
+                                    val entry = timeFmt.format(Date()) + "  " + payload
+                                    synchronized(logBufferLock) {
+                                        if (logRingBuffer.size >= 400) logRingBuffer.removeFirst()
+                                        logRingBuffer.addLast(entry)
+                                        logDirty = true
+                                    }
+                                }
+                            }
+                            isForeground
+                        }
+                    }
+                    delay(1500)
+                }
+            }
+        }
+    }
+
+    fun clearLogs() {
+        synchronized(logBufferLock) {
+            logRingBuffer.clear()
+            logDirty = false
+        }
+        _logsState.value = emptyList()
+    }
+}

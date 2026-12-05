@@ -48,20 +48,24 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import com.mihomo.tproxy.AppViewModel
-import com.mihomo.tproxy.UiState
 import com.mihomo.tproxy.core.ConfigComposer
+import com.mihomo.tproxy.model.CoreUiState
+import com.mihomo.tproxy.vm.HomeViewModel
 import kotlinx.coroutines.delay
 
 @Composable
 fun HomeScreen(
-    state: UiState,
-    vm: AppViewModel,
+    vm: HomeViewModel,
     onOpenNodes: () -> Unit,
     onOpenSettings: () -> Unit,
     onOpenLogs: () -> Unit,
     onOpenTest: () -> Unit = {}
 ) {
+    val state by vm.coreState.collectAsStateWithLifecycle()
+    val proxies by vm.proxiesState.collectAsStateWithLifecycle()
+    val profiles by vm.profiles.collectAsStateWithLifecycle()
+    val activeId by vm.activeId.collectAsStateWithLifecycle()
+    val settings by vm.settings.collectAsStateWithLifecycle()
     var showMore by remember { mutableStateOf(false) }
     Column(
         Modifier
@@ -129,19 +133,19 @@ fun HomeScreen(
         Spacer(Modifier.height(18.dp))
 
         // Current node card first: it answers "who am I connected through?"
-        val group = state.groups.firstOrNull { it.name == ConfigComposer.TARGET }
-            ?: state.groups.firstOrNull { it.type == "Selector" && it.name != "GLOBAL" }
-            ?: state.groups.firstOrNull()
+        val group = proxies.groups.firstOrNull { it.name == ConfigComposer.TARGET }
+            ?: proxies.groups.firstOrNull { it.type == "Selector" && it.name != "GLOBAL" }
+            ?: proxies.groups.firstOrNull()
         var current = group?.now ?: ""
         var guard = 0
         while (guard < 3) {
-            val nested = state.groups.firstOrNull { it.name == current }
+            val nested = proxies.groups.firstOrNull { it.name == current }
             if (nested == null || nested.now.isBlank() || nested.now == current) break
             current = nested.now
             guard++
         }
-        val curNode = state.nodes.firstOrNull { it.name == current }
-        val profileName = state.activeProfile?.name ?: "未选择配置"
+        val curNode = proxies.nodes.firstOrNull { it.name == current }
+        val profileName = profiles.firstOrNull { it.id == activeId }?.name ?: "未选择配置"
         GlassCard(Modifier.fillMaxWidth().clickableNoRipple { onOpenNodes() }) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
@@ -157,7 +161,7 @@ fun HomeScreen(
                         overflow = TextOverflow.Ellipsis
                     )
                     Spacer(Modifier.height(3.dp))
-                    Text(prettyName(profileName) + " · " + state.nodes.size + " 个节点", color = Palette.textFaint, fontSize = 11.5.sp)
+                    Text(prettyName(profileName) + " · " + proxies.nodes.size + " 个节点", color = Palette.textFaint, fontSize = 11.5.sp)
                 }
                 if (curNode != null) DelayPill(curNode.delay)
                 Spacer(Modifier.width(6.dp))
@@ -253,7 +257,7 @@ fun HomeScreen(
             GlassCard(Modifier.fillMaxWidth()) {
                 Column {
                     MoreRow(Icons.Rounded.Refresh, "重载配置", "重新写入配置并热加载内核", enabled = state.rootOk) {
-                        vm.applySettings(state.settings)
+                        vm.applySettings(settings)
                     }
                     Box(Modifier.fillMaxWidth().height(1.dp).background(Palette.cardBorder))
                     MoreRow(Icons.Rounded.Terminal, "内核日志", "查看实时流量日志") {
@@ -273,7 +277,7 @@ fun HomeScreen(
 
 /** Collects traffic independently so per-second throughput ticks only recompose this card. */
 @Composable
-private fun TrafficSummaryCard(vm: AppViewModel) {
+private fun TrafficSummaryCard(vm: HomeViewModel) {
     val traffic by vm.trafficState.collectAsStateWithLifecycle()
     GlassCard(Modifier.fillMaxWidth()) {
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -349,7 +353,7 @@ private fun MoreRow(
 }
 
 @Composable
-fun StatusPill(state: UiState) {
+fun StatusPill(state: CoreUiState) {
     val (text, color) = when {
         !state.rootOk -> "无 ROOT" to Palette.danger
         state.installing != null -> "安装中" to Palette.warn
@@ -421,7 +425,7 @@ fun DelayPill(delay: Int) {
 
 /** Owns the per-second tick so only this block recomposes, not the whole home screen. */
 @Composable
-private fun HomeStatus(state: UiState) {
+private fun HomeStatus(state: CoreUiState) {
     var tick by remember { mutableStateOf(System.currentTimeMillis()) }
     LaunchedEffect(state.startedAt) {
         while (true) { tick = System.currentTimeMillis(); delay(1000) }

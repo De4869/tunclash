@@ -35,25 +35,26 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.mihomo.tproxy.AppViewModel
-import com.mihomo.tproxy.UiState
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.mihomo.tproxy.vm.SettingsViewModel
 
 @Composable
 fun SettingsScreen(
-    state: UiState,
-    vm: AppViewModel,
+    vm: SettingsViewModel,
     onOpenApps: () -> Unit,
     onOpenLogs: () -> Unit
 ) {
-    val s = state.settings
+    val s by vm.settings.collectAsStateWithLifecycle()
+    val core by vm.coreState.collectAsStateWithLifecycle()
+    val update by vm.updateState.collectAsStateWithLifecycle()
     var dialog by remember { mutableStateOf<String?>(null) }
     var showAppUpdate by remember { mutableStateOf(false) }
     var showIpv6Warning by remember { mutableStateOf(false) }
     var showTlsWarning by remember { mutableStateOf(false) }
     val uriHandler = androidx.compose.ui.platform.LocalUriHandler.current
 
-    androidx.compose.runtime.LaunchedEffect(state.appUpdateVersion) {
-        if (state.appUpdateVersion.isNotBlank()) showAppUpdate = true
+    androidx.compose.runtime.LaunchedEffect(update.appUpdateVersion) {
+        if (update.appUpdateVersion.isNotBlank()) showAppUpdate = true
     }
 
     Column(
@@ -168,17 +169,17 @@ fun SettingsScreen(
         SectionLabel("内核")
         GlassCard(Modifier.fillMaxWidth()) {
             Column {
-                SettingRow("状态", if (state.coreRunning) "运行中 · " + state.version else "未运行") {
-                    Pill(if (state.coreRunning) "RUNNING" else "STOPPED", if (state.coreRunning) Palette.ok else Palette.textFaint)
+                SettingRow("状态", if (core.coreRunning) "运行中 · " + core.version else "未运行") {
+                    Pill(if (core.coreRunning) "RUNNING" else "STOPPED", if (core.coreRunning) Palette.ok else Palette.textFaint)
                 }
                 Divider()
-                SettingRow("检查更新", "当前内核 " + (state.version.ifBlank { vm.bundledCoreVersion }), onClick = { vm.checkUpdate() })
-                if (state.updateVersion.isNotBlank()) {
+                SettingRow("检查更新", "当前内核 " + (core.version.ifBlank { vm.bundledCoreVersion }), onClick = { vm.checkCoreUpdate() })
+                if (update.coreUpdateVersion.isNotBlank()) {
                     Divider()
                     SettingRow(
-                        "发现新内核 " + state.updateVersion,
-                        if (state.updating) "下载并安装中 " + state.updateProgress + "%" else "点击立即更新（走当前代理下载）",
-                        onClick = { if (!state.updating) vm.updateCore() }
+                        "发现新内核 " + update.coreUpdateVersion,
+                        if (update.updatingCore) "下载并安装中 " + update.coreUpdateProgress + "%" else "点击立即更新（走当前代理下载）",
+                        onClick = { if (!update.updatingCore) vm.updateCore() }
                     )
                 }
                 Divider()
@@ -209,13 +210,13 @@ fun SettingsScreen(
                 SettingRow(
                     "检查更新",
                     when {
-                        state.appUpdateVersion.isNotBlank() -> "发现新版本 v" + state.appUpdateVersion
-                        state.appUpdateLatest.isNotBlank() -> "已是最新版本 v" + state.appUpdateLatest
-                        state.appUpdateError.isNotBlank() -> state.appUpdateError
+                        update.appUpdateVersion.isNotBlank() -> "发现新版本 v" + update.appUpdateVersion
+                        update.appUpdateLatest.isNotBlank() -> "已是最新版本 v" + update.appUpdateLatest
+                        update.appUpdateError.isNotBlank() -> update.appUpdateError
                         else -> "检查 App 是否有新版本"
                     },
                     onClick = {
-                        if (state.appUpdateVersion.isNotBlank()) showAppUpdate = true else vm.checkAppUpdate()
+                        if (update.appUpdateVersion.isNotBlank()) showAppUpdate = true else vm.checkAppUpdate()
                     },
                     vertical = 8
                 )
@@ -244,7 +245,7 @@ fun SettingsScreen(
                 Text("仍然开启", color = Palette.primary, fontWeight = FontWeight.SemiBold,
                     modifier = Modifier.clickableNoRipple {
                         showIpv6Warning = false
-                        vm.applySettings(state.settings.copy(ipv6 = true))
+                        vm.applySettings(s.copy(ipv6 = true))
                     }.padding(8.dp))
             },
             dismissButton = {
@@ -281,17 +282,17 @@ fun SettingsScreen(
         )
     }
 
-    if (showAppUpdate && state.appUpdateVersion.isNotBlank()) {
+    if (showAppUpdate && update.appUpdateVersion.isNotBlank()) {
         androidx.compose.material3.AlertDialog(
             onDismissRequest = { showAppUpdate = false; vm.dismissAppUpdate() },
             containerColor = Palette.bg2,
             title = {
-                Text("发现新版本 v" + state.appUpdateVersion, color = Palette.text, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
+                Text("发现新版本 v" + update.appUpdateVersion, color = Palette.text, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
             },
             text = {
                 Column(Modifier.heightIn(max = 360.dp).verticalScroll(rememberScrollState())) {
                     Text(
-                        if (state.appUpdateNotes.isBlank()) "暂无更新说明" else state.appUpdateNotes,
+                        if (update.appUpdateNotes.isBlank()) "暂无更新说明" else update.appUpdateNotes,
                         color = Palette.textDim,
                         fontSize = 12.sp,
                         lineHeight = 18.sp
@@ -306,7 +307,7 @@ fun SettingsScreen(
                     modifier = Modifier.clickableNoRipple {
                         runCatching {
                             uriHandler.openUri(
-                                state.appUpdateUrl.ifBlank { "https://github.com/De4869/tunclash/releases/latest" }
+                                update.appUpdateUrl.ifBlank { "https://github.com/De4869/tunclash/releases/latest" }
                             )
                         }
                         showAppUpdate = false

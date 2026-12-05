@@ -35,10 +35,11 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.mihomo.tproxy.AppViewModel
+import com.mihomo.tproxy.vm.SettingsViewModel
+import com.mihomo.tproxy.vm.SubsViewModel
 
 @Composable
-fun AddProfileDialog(vm: AppViewModel, onDismiss: () -> Unit) {
+fun AddProfileDialog(vm: SubsViewModel, onDismiss: () -> Unit) {
     var text by remember { mutableStateOf("") }
     var loading by remember { mutableStateOf(false) }
     AlertDialog(
@@ -143,7 +144,7 @@ fun ChoiceDialog(
     )
 }
 @Composable
-fun AdSourcesDialog(settings: com.mihomo.tproxy.model.ProxySettings, vm: com.mihomo.tproxy.AppViewModel, onDismiss: () -> Unit) {
+fun AdSourcesDialog(settings: com.mihomo.tproxy.model.ProxySettings, vm: SettingsViewModel, onDismiss: () -> Unit) {
     var url by remember { mutableStateOf("") }
     var behavior by remember { mutableStateOf("classical") }
     var format by remember { mutableStateOf("text") }

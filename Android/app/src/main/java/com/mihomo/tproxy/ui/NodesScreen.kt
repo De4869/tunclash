@@ -42,22 +42,24 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.mihomo.tproxy.AppViewModel
-import com.mihomo.tproxy.UiState
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.mihomo.tproxy.core.ConfigComposer
 import com.mihomo.tproxy.model.NodeInfo
+import com.mihomo.tproxy.vm.NodesViewModel
 
 @Composable
-fun NodesScreen(state: UiState, vm: AppViewModel) {
+fun NodesScreen(vm: NodesViewModel) {
+    val proxies by vm.proxiesState.collectAsStateWithLifecycle()
+    val core by vm.coreState.collectAsStateWithLifecycle()
     androidx.compose.runtime.LaunchedEffect(Unit) { vm.refreshProxies() }
     var query by remember { mutableStateOf("") }
     var groupIndex by remember { mutableIntStateOf(0) }
     var sortByDelay by remember { mutableStateOf(false) }
     var onlyAlive by remember { mutableStateOf(false) }
-    val groups = state.groups
+    val groups = proxies.groups
     if (groupIndex >= groups.size) groupIndex = 0
     val group = groups.getOrNull(groupIndex)
-    val nodeMap = remember(state.nodes) { state.nodes.associateBy { it.name } }
+    val nodeMap = remember(proxies.nodes) { proxies.nodes.associateBy { it.name } }
 
     Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp)) {
         Spacer(Modifier.height(14.dp))
@@ -65,7 +67,7 @@ fun NodesScreen(state: UiState, vm: AppViewModel) {
             Column(Modifier.weight(1f)) {
                 Text("节点", color = Palette.text, fontSize = 24.sp, fontWeight = FontWeight.Bold)
                 Text(
-                    state.nodes.size.toString() + " 个节点 · " + groups.size + " 个策略组",
+                    proxies.nodes.size.toString() + " 个节点 · " + groups.size + " 个策略组",
                     color = Palette.textFaint, fontSize = 11.5.sp
                 )
             }
@@ -73,11 +75,11 @@ fun NodesScreen(state: UiState, vm: AppViewModel) {
                 Modifier
                     .clip(CircleShape)
                     .background(Palette.primary)
-                    .clickable(enabled = state.coreRunning && !state.busy) { vm.speedTestAll() }
+                    .clickable(enabled = core.coreRunning && !core.busy) { vm.speedTestAll() }
                     .padding(horizontal = 14.dp, vertical = 8.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                if (state.busy) {
+                if (core.busy) {
                     CircularProgressIndicator(Modifier.size(13.dp), color = Color.White, strokeWidth = 1.5.dp)
                 } else {
                     Icon(Icons.Rounded.Speed, null, tint = Color.White, modifier = Modifier.size(14.dp))

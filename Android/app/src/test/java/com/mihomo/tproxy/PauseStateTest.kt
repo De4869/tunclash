@@ -2,6 +2,7 @@ package com.mihomo.tproxy
 
 import androidx.test.core.app.ApplicationProvider
 import com.mihomo.tproxy.data.Store
+import com.mihomo.tproxy.model.resolvePauseState
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue

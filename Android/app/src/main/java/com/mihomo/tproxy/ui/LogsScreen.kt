@@ -49,14 +49,13 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import com.mihomo.tproxy.AppViewModel
-import com.mihomo.tproxy.UiState
+import com.mihomo.tproxy.vm.LogsViewModel
 import kotlinx.coroutines.launch
 
 private enum class LogLevel(val label: String) { ALL("全部"), WARN("警告"), ERROR("错误") }
 
 @Composable
-fun LogsScreen(state: UiState, vm: AppViewModel, onBack: () -> Unit) {
+fun LogsScreen(vm: LogsViewModel, onBack: () -> Unit) {
     val allLogs by vm.logsState.collectAsStateWithLifecycle()
     val listState = rememberLazyListState()
     val clipboard = LocalClipboardManager.current

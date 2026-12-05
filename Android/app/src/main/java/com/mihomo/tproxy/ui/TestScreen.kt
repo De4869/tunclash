@@ -33,13 +33,15 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.mihomo.tproxy.AppViewModel
-import com.mihomo.tproxy.PlatformResult
-import com.mihomo.tproxy.UiState
+import androidx.compose.runtime.getValue
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.mihomo.tproxy.model.PlatformResult
+import com.mihomo.tproxy.vm.TestViewModel
 
 @Composable
-fun TestScreen(state: UiState, vm: AppViewModel, onBack: () -> Unit) {
-    val results = state.platforms
+fun TestScreen(vm: TestViewModel, onBack: () -> Unit) {
+    val results by vm.platformsState.collectAsStateWithLifecycle()
+    val state by vm.coreState.collectAsStateWithLifecycle()
     val okCount = results.count { it.state == "ok" }
     val ready = results.count { it.state == "ok" || it.state == "fail" }
     Column(Modifier.fillMaxSize().padding(horizontal = 20.dp)) {
@@ -124,7 +126,7 @@ private fun PlatformTile(r: PlatformResult) {
                 Box(
                     Modifier.size(34.dp).clip(RoundedCornerShape(11.dp)).background(Color.White.copy(alpha = 0.06f)),
                     contentAlignment = Alignment.Center
-                ) { Text(r.emoji, fontSize = 16.sp) }
+                ) { Text(r.iconKey.take(2).uppercase(), fontSize = 12.sp, fontWeight = FontWeight.Bold, color = Palette.primary) }
                 Spacer(Modifier.width(9.dp))
                 Text(
                     r.name,

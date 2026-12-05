@@ -4,7 +4,6 @@ import android.os.Build
 import android.service.quicksettings.Tile
 import android.service.quicksettings.TileService
 import com.mihomo.tproxy.core.CoreManager
-import com.mihomo.tproxy.data.Store
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -14,7 +13,7 @@ import kotlinx.coroutines.withContext
 
 /**
  * Quick Settings tile: one tap to start / stop the proxy without opening the app.
- * TileService already runs in the app process, so it can use the same root runtime.
+ * Shares the application's [AppContainer] so pause state and DataStore settings stay consistent.
  */
 class QuickTileService : TileService() {
 
@@ -24,20 +23,16 @@ class QuickTileService : TileService() {
         refreshTile()
     }
 
-    override fun onTileRemoved() {
-        super.onTileRemoved()
-    }
-
     override fun onClick() {
         scope.launch {
-            val core = CoreManager(applicationContext)
-            val store = Store(applicationContext)
+            val container = applicationContext.appContainer
+            val core = container.coreRepo.core
             runCatching {
                 if (core.status()) {
-                    store.paused = false
+                    container.settingsRepo.setPaused(false)
                     core.stop()
                 } else {
-                    store.paused = false
+                    container.settingsRepo.setPaused(false)
                     core.start()
                 }
             }
@@ -48,8 +43,9 @@ class QuickTileService : TileService() {
 
     private fun refreshTile() {
         scope.launch {
+            val container = applicationContext.appContainer
             val running = runCatching { CoreManager(applicationContext).status() }.getOrDefault(false)
-            val paused = running && Store(applicationContext).paused
+            val paused = running && container.settingsRepo.paused.value
             withContext(Dispatchers.Main) {
                 qsTile?.let { tile ->
                     tile.state = if (running && !paused) Tile.STATE_ACTIVE else Tile.STATE_INACTIVE

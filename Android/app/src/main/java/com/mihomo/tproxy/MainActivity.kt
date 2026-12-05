@@ -5,20 +5,33 @@ import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
@@ -38,22 +51,6 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.animation.core.Spring
-import androidx.compose.animation.core.animateDpAsState
-import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.spring
-import androidx.compose.animation.core.tween
-import androidx.activity.compose.BackHandler
-import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.isSystemInDarkTheme
-import androidx.compose.foundation.layout.BoxWithConstraints
-import androidx.compose.foundation.layout.offset
-import androidx.compose.foundation.layout.fillMaxHeight
-import androidx.compose.foundation.layout.height
-import androidx.compose.ui.draw.shadow
-import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -61,8 +58,10 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
@@ -71,6 +70,11 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.LifecycleStartEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import androidx.navigation.NavGraph.Companion.findStartDestination
+import androidx.navigation.compose.NavHost
+import androidx.navigation.compose.composable
+import androidx.navigation.compose.currentBackStackEntryAsState
+import androidx.navigation.compose.rememberNavController
 import com.mihomo.tproxy.ui.AddProfileDialog
 import com.mihomo.tproxy.ui.AppBackground
 import com.mihomo.tproxy.ui.AppsScreen
@@ -83,6 +87,25 @@ import com.mihomo.tproxy.ui.Palette
 import com.mihomo.tproxy.ui.SettingsScreen
 import com.mihomo.tproxy.ui.SubsScreen
 import com.mihomo.tproxy.ui.TestScreen
+import com.mihomo.tproxy.vm.AppViewModelFactory
+import com.mihomo.tproxy.vm.HomeViewModel
+import com.mihomo.tproxy.vm.LogsViewModel
+import com.mihomo.tproxy.vm.NodesViewModel
+import com.mihomo.tproxy.vm.SettingsViewModel
+import com.mihomo.tproxy.vm.SubsViewModel
+import com.mihomo.tproxy.vm.TestViewModel
+
+object Routes {
+    const val HOME = "home"
+    const val NODES = "nodes"
+    const val SUBS = "subs"
+    const val SETTINGS = "settings"
+    const val LOGS = "logs"
+    const val APPS = "apps"
+    const val TEST = "test"
+
+    val topLevel = listOf(HOME, NODES, SUBS, SETTINGS)
+}
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -91,33 +114,43 @@ class MainActivity : ComponentActivity() {
             navigationBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT)
         )
         super.onCreate(savedInstanceState)
+        val factory = AppViewModelFactory(appContainer)
         setContent {
             MihomoTheme {
-                val vm: AppViewModel = viewModel()
-                AppRoot(vm, intent?.getStringExtra("screen") ?: "")
+                AppRoot(factory, intent?.getStringExtra("screen") ?: "")
             }
         }
     }
 }
 
 @Composable
-fun AppRoot(vm: AppViewModel, initialScreen: String = "") {
-    val state by vm.state.collectAsStateWithLifecycle()
-    LifecycleStartEffect(vm) {
-        vm.setForeground(true)
-        onStopOrDispose { vm.setForeground(false) }
+fun AppRoot(factory: AppViewModelFactory, initialScreen: String = "") {
+    val homeVm: HomeViewModel = viewModel(factory = factory)
+    val nodesVm: NodesViewModel = viewModel(factory = factory)
+    val subsVm: SubsViewModel = viewModel(factory = factory)
+    val settingsVm: SettingsViewModel = viewModel(factory = factory)
+    val logsVm: LogsViewModel = viewModel(factory = factory)
+    val testVm: TestViewModel = viewModel(factory = factory)
+
+    val coreState by homeVm.coreState.collectAsStateWithLifecycle()
+    val settings by homeVm.settings.collectAsStateWithLifecycle()
+    val profiles by homeVm.profiles.collectAsStateWithLifecycle()
+
+    LifecycleStartEffect(homeVm) {
+        homeVm.setForeground(true)
+        onStopOrDispose { homeVm.setForeground(false) }
     }
-    var tab by remember { mutableIntStateOf(0) }
-    var showLogs by remember { mutableStateOf(false) }
-    var showApps by remember { mutableStateOf(false) }
-    var showTest by remember { mutableStateOf(false) }
+
+    val navController = rememberNavController()
+    val backStack by navController.currentBackStackEntryAsState()
+    val currentRoute = backStack?.destination?.route ?: Routes.HOME
+
     var showAdd by remember { mutableStateOf(false) }
     var firstRunHandled by rememberSaveable { mutableStateOf(false) }
     val snackbar = remember { SnackbarHostState() }
 
-    // theme: follow system by default, switchable in settings
     val systemDark = isSystemInDarkTheme()
-    val dark = when (state.settings.themeMode) {
+    val dark = when (settings.themeMode) {
         "dark" -> true
         "light" -> false
         else -> systemDark
@@ -133,80 +166,111 @@ fun AppRoot(vm: AppViewModel, initialScreen: String = "") {
         )
     }
 
-    // system back: close overlays first, then go back to the home tab instead of quitting
-    BackHandler(enabled = showLogs || showApps || showTest || tab != 0) {
-        when {
-            showLogs -> showLogs = false
-            showApps -> showApps = false
-            showTest -> showTest = false
-            tab != 0 -> tab = 0
+    fun switchTab(route: String) {
+        navController.navigate(route) {
+            popUpTo(navController.graph.findStartDestination().id) { saveState = true }
+            launchSingleTop = true
+            restoreState = true
         }
     }
 
     LaunchedEffect(initialScreen) {
         when (initialScreen) {
-            "test" -> showTest = true
-            "nodes" -> tab = 1
-            "subs" -> tab = 2
-            "settings" -> tab = 3
-            "logs" -> showLogs = true
-            "apps" -> showApps = true
+            "test" -> navController.navigate(Routes.TEST)
+            "nodes" -> switchTab(Routes.NODES)
+            "subs" -> switchTab(Routes.SUBS)
+            "settings" -> switchTab(Routes.SETTINGS)
+            "logs" -> navController.navigate(Routes.LOGS)
+            "apps" -> navController.navigate(Routes.APPS)
         }
     }
 
-    LaunchedEffect(state.ready, state.profiles.size) {
-        if (state.ready && state.rootOk && !firstRunHandled && state.profiles.isEmpty()) {
+    LaunchedEffect(coreState.ready, profiles.size) {
+        if (coreState.ready && coreState.rootOk && !firstRunHandled && profiles.isEmpty()) {
             firstRunHandled = true
             showAdd = true
         }
     }
 
-    LaunchedEffect(state.toast) {
-        state.toast?.let {
-            snackbar.showSnackbar(it)
-            vm.consumeToast()
+    LaunchedEffect(homeVm) {
+        homeVm.messages.collect { msg ->
+            snackbar.showSnackbar(msg)
         }
     }
 
+    val showBottomBar = currentRoute in Routes.topLevel
+    val activeTab = Routes.topLevel.indexOf(currentRoute).coerceAtLeast(0)
+
     Box(Modifier.fillMaxSize()) {
         AppBackground {
-            Box(
+            Column(
                 Modifier
                     .fillMaxSize()
                     .windowInsetsPadding(WindowInsets.statusBars)
             ) {
-                when {
-                    showApps -> AppsScreen(state, vm) { showApps = false }
-                    showTest -> TestScreen(state, vm) { showTest = false }
-                    showLogs -> LogsScreen(state, vm) { showLogs = false }
-                    else -> Column(Modifier.fillMaxSize()) {
-                        Box(Modifier.weight(1f)) {
-                            when (tab) {
-                                0 -> HomeScreen(
-                                    state, vm,
-                                    onOpenNodes = { tab = 1 },
-                                    onOpenSettings = { tab = 3 },
-                                    onOpenLogs = { showLogs = true },
-                                    onOpenTest = { showTest = true }
-                                )
-                                1 -> NodesScreen(state, vm)
-                                2 -> SubsScreen(state, vm) { showAdd = true }
-                                else -> SettingsScreen(
-                                    state, vm,
-                                    onOpenApps = { showApps = true },
-                                    onOpenLogs = { showLogs = true }
-                                )
-                            }
+                Box(Modifier.weight(1f)) {
+                    NavHost(
+                        navController = navController,
+                        startDestination = Routes.HOME,
+                        enterTransition = { fadeIn(tween(200)) },
+                        exitTransition = { fadeOut(tween(150)) }
+                    ) {
+                        composable(Routes.HOME) {
+                            HomeScreen(
+                                vm = homeVm,
+                                onOpenNodes = { switchTab(Routes.NODES) },
+                                onOpenSettings = { switchTab(Routes.SETTINGS) },
+                                onOpenLogs = { navController.navigate(Routes.LOGS) },
+                                onOpenTest = { navController.navigate(Routes.TEST) }
+                            )
                         }
-                        BottomBar(tab) { tab = it }
+                        composable(Routes.NODES) {
+                            NodesScreen(vm = nodesVm)
+                        }
+                        composable(Routes.SUBS) {
+                            SubsScreen(vm = subsVm, onAddClick = { showAdd = true })
+                        }
+                        composable(Routes.SETTINGS) {
+                            SettingsScreen(
+                                vm = settingsVm,
+                                onOpenApps = { navController.navigate(Routes.APPS) },
+                                onOpenLogs = { navController.navigate(Routes.LOGS) }
+                            )
+                        }
+                        composable(
+                            route = Routes.LOGS,
+                            enterTransition = { slideInHorizontally { it / 4 } + fadeIn(tween(220)) },
+                            exitTransition = { slideOutHorizontally { it / 4 } + fadeOut(tween(180)) }
+                        ) {
+                            LogsScreen(vm = logsVm, onBack = { navController.popBackStack() })
+                        }
+                        composable(
+                            route = Routes.APPS,
+                            enterTransition = { slideInHorizontally { it / 4 } + fadeIn(tween(220)) },
+                            exitTransition = { slideOutHorizontally { it / 4 } + fadeOut(tween(180)) }
+                        ) {
+                            AppsScreen(vm = settingsVm, onBack = { navController.popBackStack() })
+                        }
+                        composable(
+                            route = Routes.TEST,
+                            enterTransition = { slideInHorizontally { it / 4 } + fadeIn(tween(220)) },
+                            exitTransition = { slideOutHorizontally { it / 4 } + fadeOut(tween(180)) }
+                        ) {
+                            TestScreen(vm = testVm, onBack = { navController.popBackStack() })
+                        }
                     }
+                }
+                if (showBottomBar) {
+                    BottomBar(activeTab) { idx -> switchTab(Routes.topLevel[idx]) }
                 }
             }
         }
-        if (state.installing != null) InstallingOverlay(state.installing!!)
+        if (coreState.installing != null) InstallingOverlay(coreState.installing!!)
         SnackbarHost(
             hostState = snackbar,
-            modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 110.dp)
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .padding(bottom = if (showBottomBar) 110.dp else 28.dp)
         ) { data ->
             Box(
                 Modifier
@@ -217,7 +281,7 @@ fun AppRoot(vm: AppViewModel, initialScreen: String = "") {
                     .padding(horizontal = 16.dp, vertical = 12.dp)
             ) { Text(data.visuals.message, color = Palette.text, fontSize = 12.5.sp) }
         }
-        if (showAdd) AddProfileDialog(vm) { showAdd = false }
+        if (showAdd) AddProfileDialog(subsVm) { showAdd = false }
     }
 }
 

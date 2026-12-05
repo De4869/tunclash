@@ -28,6 +28,7 @@ data class RuleSource(
 
 data class ProxySettings(
     val themeMode: String = "system",   // system | dark | light
+    val dynamicColor: Boolean = true,   // Material You wallpaper dynamic color (Android 12+)
     val mode: String = "rule",              // rule | global | direct
     val rulePreset: String = "smart",       // smart | global | direct
     val dnsPreset: String = "cn",           // cn | google | cf | custom

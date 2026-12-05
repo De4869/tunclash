@@ -44,8 +44,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.mihomo.tproxy.AppViewModel
-import com.mihomo.tproxy.UiState
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.mihomo.tproxy.vm.SettingsViewModel
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
@@ -63,12 +63,12 @@ private fun loadApps(ctx: Context): List<AppEntry> = runCatching {
 }.getOrDefault(emptyList())
 
 @Composable
-fun AppsScreen(state: UiState, vm: AppViewModel, onBack: () -> Unit) {
+fun AppsScreen(vm: SettingsViewModel, onBack: () -> Unit) {
     val ctx = LocalContext.current
     var apps by remember { mutableStateOf<List<AppEntry>?>(null) }
     var query by remember { mutableStateOf("") }
-    val s = state.settings
-    var selected by remember { mutableStateOf(s.perAppPackages) }
+    val s by vm.settings.collectAsStateWithLifecycle()
+    var selected by remember(s.perAppPackages) { mutableStateOf(s.perAppPackages) }
 
     LaunchedEffect(Unit) { apps = withContext(Dispatchers.IO) { loadApps(ctx) } }
 
@@ -77,7 +77,7 @@ fun AppsScreen(state: UiState, vm: AppViewModel, onBack: () -> Unit) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Box(
                 Modifier.size(38.dp).clip(CircleShape).background(Color.White.copy(alpha = 0.05f)).clickableNoRipple {
-                    vm.applySettings(state.settings.copy(perAppPackages = selected))
+                    vm.applySettings(s.copy(perAppPackages = selected))
                     onBack()
                 },
                 contentAlignment = Alignment.Center
@@ -96,7 +96,7 @@ fun AppsScreen(state: UiState, vm: AppViewModel, onBack: () -> Unit) {
                 fontSize = 13.sp,
                 fontWeight = FontWeight.SemiBold,
                 modifier = Modifier.clickableNoRipple {
-                    vm.applySettings(state.settings.copy(perAppPackages = selected))
+                    vm.applySettings(s.copy(perAppPackages = selected))
                     onBack()
                 }.padding(8.dp)
             )

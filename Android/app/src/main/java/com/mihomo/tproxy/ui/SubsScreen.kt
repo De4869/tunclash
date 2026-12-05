@@ -38,12 +38,14 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.mihomo.tproxy.AppViewModel
-import com.mihomo.tproxy.UiState
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.mihomo.tproxy.model.Profile
+import com.mihomo.tproxy.vm.SubsViewModel
 
 @Composable
-fun SubsScreen(state: UiState, vm: AppViewModel, onAddClick: () -> Unit) {
+fun SubsScreen(vm: SubsViewModel, onAddClick: () -> Unit) {
+    val profiles by vm.profiles.collectAsStateWithLifecycle()
+    val activeId by vm.activeId.collectAsStateWithLifecycle()
     Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp)) {
         Spacer(Modifier.height(14.dp))
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -60,17 +62,17 @@ fun SubsScreen(state: UiState, vm: AppViewModel, onAddClick: () -> Unit) {
 
         LazyColumn {
             item {
-                MergeCard(state, vm)
+                MergeCard(profiles, vm)
                 Spacer(Modifier.height(10.dp))
             }
-            if (state.profiles.isEmpty()) {
+            if (profiles.isEmpty()) {
                 item {
                     EmptyHint("还没有订阅", "点击右上角 + 添加订阅链接或粘贴节点")
                     Spacer(Modifier.height(40.dp))
                 }
             }
-            items(state.profiles) { p ->
-                ProfileCard(p, active = p.id == state.activeId, state = state, vm = vm)
+            items(profiles) { p ->
+                ProfileCard(p, active = p.id == activeId, vm = vm)
                 Spacer(Modifier.height(10.dp))
             }
             item { Spacer(Modifier.height(110.dp)) }
@@ -97,7 +99,7 @@ fun RoundIcon(
 }
 
 @Composable
-fun MergeCard(state: UiState, vm: AppViewModel) {
+fun MergeCard(profiles: List<Profile>, vm: SubsViewModel) {
     Row(
         Modifier
             .fillMaxWidth()
@@ -108,7 +110,7 @@ fun MergeCard(state: UiState, vm: AppViewModel) {
                 )
             )
             .border(1.dp, Palette.primary.copy(alpha = 0.3f), RoundedCornerShape(20.dp))
-            .clickable(enabled = state.profiles.count { !it.isMerge } > 0) { vm.mergeAll() }
+            .clickable(enabled = profiles.count { !it.isMerge } > 0) { vm.mergeAll() }
             .padding(16.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
@@ -126,7 +128,7 @@ fun MergeCard(state: UiState, vm: AppViewModel) {
 }
 
 @Composable
-fun ProfileCard(p: Profile, active: Boolean, state: UiState, vm: AppViewModel) {
+fun ProfileCard(p: Profile, active: Boolean, vm: SubsViewModel) {
     var confirmDelete by remember { mutableStateOf(false) }
     GlassCard(Modifier.fillMaxWidth(), highlight = active) {
         Column {
