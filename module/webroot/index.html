@@ -136,7 +136,13 @@ function applyTheme(t){document.documentElement.dataset.theme=t;localStorage.set
 function toggleTheme(){applyTheme(document.documentElement.dataset.theme==="light"?"dark":"light");}
 async function refresh(){try{await loadSecret();const pid=await sh("sh "+DIR+"/ctl.sh status");state.running=pid.indexOf("running")>=0;const ver=state.running?await api("/version"):null;const cfg=state.running?await api("/configs"):null;state.mode=(cfg&&cfg.mode)||"rule";const pf=state.running&&!!(await sh("test -f "+DIR+"/run/paused && echo 1"));state.paused=pf&&state.mode==="direct";if(!state.paused&&pf)await sh("rm -f "+DIR+"/run/paused");const px=state.running?await api("/proxies"):null;if(px&&px.proxies){state.groups=[];state.nodes={};
       var BUILTIN0={DIRECT:1,REJECT:1,"REJECT-DROP":1,PASS:1,"PASS-RULE":1,COMPATIBLE:1};
-      for(const k in px.proxies){const p=px.proxies[k];if(p.all)state.groups.push(p);else if(!BUILTIN0[k])state.nodes[k]=p;}state.groups.sort((a,b)=>(a.name==="🚀 节点选择"?-1:0)-(b.name==="🚀 节点选择"?-1:0));const g=state.groups.find(x=>x.name==="🚀 节点选择")||state.groups.find(x=>x.type==="Selector")||state.groups[0];state.current=g?g.now:"";}state.version=ver?ver.version:"";
+      for(const k in px.proxies){const p=px.proxies[k];if(p.all)state.groups.push(p);else if(!BUILTIN0[k])state.nodes[k]=p;}
+      const rank=x=>x.name==="🚀 节点选择"?0:x.name==="GLOBAL"?9:x.type==="Selector"?1:x.name==="♻️ 自动选择"?2:3;
+      state.groups.sort((a,b)=>rank(a)-rank(b));
+      const g=state.groups.find(x=>x.name==="🚀 节点选择")||state.groups.find(x=>x.type==="Selector"&&x.name!=="GLOBAL")||state.groups[0];
+      let cur=g?g.now:"";
+      for(let d=0;d<3;d++){const sub=state.groups.find(x=>x.name===cur);if(!sub||!sub.now||sub.now===cur)break;cur=sub.now;}
+      state.current=cur;}state.version=ver?ver.version:"";
     state.merged=parseInt(await sh("grep -c 'name:' "+DIR+"/data/all.yaml 2>/dev/null")||"0",10)||0;
     // provider nodes live inside group.all rather than at the top level of /proxies
     var groupNames={}; state.groups.forEach(function(g){ groupNames[g.name]=1; });
