@@ -199,7 +199,7 @@ fun HomeScreen(
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             ModeChip("规则", state.mode == "rule" && !state.paused, Modifier.weight(1f)) { vm.setMode("rule") }
             ModeChip("全局", state.mode == "global" && !state.paused, Modifier.weight(1f)) { vm.setMode("global") }
-            ModeChip("直连", state.mode == "direct", Modifier.weight(1f)) { vm.setMode("direct") }
+            ModeChip("直连", state.mode == "direct" && !state.paused, Modifier.weight(1f)) { vm.setMode("direct") }
         }
 
         Spacer(Modifier.height(14.dp))
@@ -423,6 +423,7 @@ private fun HomeStatus(state: UiState) {
         state.installing != null -> state.installing!!
         !state.coreRunning -> "未启动"
         state.paused -> "代理已暂停"
+        state.mode == "direct" -> "全局直连模式"
         else -> "正在接管全部流量"
     }
     Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {

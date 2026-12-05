@@ -134,6 +134,11 @@ class Store(ctx: Context) {
         get() = sp.getString("active", "") ?: ""
         set(v) { sp.edit().putString("active", v).apply() }
 
+    /** Explicit pause state, decoupled from user-selected "direct" mode. */
+    var paused: Boolean
+        get() = sp.getBoolean("paused", false)
+        set(v) { sp.edit().putBoolean("paused", v).apply() }
+
     fun profile(id: String): Profile? = profiles.firstOrNull { it.id == id }
 
     fun upsert(p: Profile) {

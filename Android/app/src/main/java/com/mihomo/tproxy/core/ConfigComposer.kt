@@ -103,7 +103,11 @@ object ConfigComposer {
         b.append("mixed-port: 7890\n")
         b.append("allow-lan: false\n")
         b.append("bind-address: 127.0.0.1\n")
-        b.append("mode: ").append(if (s.mode == "direct") "rule" else s.mode).append("\n")
+        val cfgMode = when (s.mode) {
+            "global", "direct" -> s.mode
+            else -> "rule"
+        }
+        b.append("mode: ").append(cfgMode).append("\n")
         b.append("log-level: ").append(s.logLevel).append("\n")
         // Keep the core dual-stack: IPv6 is rejected by a rule when the user
         // turns it off, instead of blocking IPv6 in the system (which breaks IMS).
@@ -165,8 +169,6 @@ object ConfigComposer {
 
     // ---------------------------------------------------------------- rules
 
-    private fun perAppRules(s: ProxySettings): List<String> = emptyList()
-
     private fun adProviderRules(s: ProxySettings): List<String> =
         if (!s.adBlock || s.adSources.isEmpty()) emptyList()
         else s.adSources.indices.map { "RULE-SET,ad" + it + ",REJECT" }
@@ -192,7 +194,13 @@ object ConfigComposer {
         val block = providerBlock(s)
         val entries = block.removePrefix("rule-providers:\n").trimEnd()
         val lines = text.lines().toMutableList()
-        val idx = lines.indexOfFirst { it.matches(Regex("^rule-providers:\\s*$")) }
+        val inlineIdx = lines.indexOfFirst { it.matches(Regex("^rule-providers:\\s*\\{\\s*\\}\\s*(?:#.*)?$")) }
+        if (inlineIdx >= 0) {
+            lines[inlineIdx] = "rule-providers:"
+            lines.add(inlineIdx + 1, entries)
+            return lines.joinToString("\n")
+        }
+        val idx = lines.indexOfFirst { it.matches(Regex("^rule-providers:\\s*(?:#.*)?$")) }
         return if (idx >= 0) {
             lines.add(idx + 1, entries)
             lines.joinToString("\n")
@@ -219,8 +227,6 @@ object ConfigComposer {
 
     private fun rulesFor(s: ProxySettings, target: String, includeDirect: Boolean = true): List<String> {
         val rules = mutableListOf<String>()
-        val perApp = perAppRules(s)
-        rules += perApp
         rules += playCdnRules(target)
         rules += adProviderRules(s)
         rules += adRules(s)
@@ -449,8 +455,7 @@ object ConfigComposer {
         }
         val extraRules = playCdn + adProviderRules(s) + adRules(s) + smart
         if (extraRules.isNotEmpty()) {
-            val whitelist = s.perAppEnabled && s.perAppWhitelist && s.perAppPackages.isNotEmpty()
-            stripped = Yaml.insertRules(stripped, if (whitelist) extraRules + "MATCH,DIRECT" else extraRules)
+            stripped = Yaml.insertRules(stripped, extraRules)
         }
         return header(s) + "\n" + stripped + "\n"
     }

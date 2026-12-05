@@ -39,7 +39,13 @@ object Yaml {
     fun insertRules(yaml: String, rules: List<String>): String {
         if (rules.isEmpty()) return yaml
         val lines = yaml.lines().toMutableList()
-        val idx = lines.indexOfFirst { it.matches(Regex("""^rules:\s*$""")) }
+        val inlineIdx = lines.indexOfFirst { it.matches(Regex("""^rules:\s*\[\s*]\s*(?:#.*)?$""")) }
+        if (inlineIdx >= 0) {
+            lines[inlineIdx] = "rules:"
+            lines.addAll(inlineIdx + 1, rules.map { "  - " + it })
+            return lines.joinToString("\n")
+        }
+        val idx = lines.indexOfFirst { it.matches(Regex("""^rules:\s*(?:#.*)?$""")) }
         if (idx < 0) {
             return yaml.trimEnd() + "\n\nrules:\n" + rules.joinToString("\n") { "  - " + it } + "\n"
         }
@@ -57,7 +63,7 @@ object Yaml {
     }
 
     fun hasProxies(yaml: String): Boolean =
-        yaml.lines().any { it.matches(Regex("""^proxies:\s*$""")) }
+        yaml.lines().any { it.matches(Regex("""^proxies:\s*(?:#.*)?$""")) }
 
     /**
      * Returns the raw text blocks of every item under proxies:. Each block keeps

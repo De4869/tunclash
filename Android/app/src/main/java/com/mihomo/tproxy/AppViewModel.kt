@@ -82,7 +82,13 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     val bundledCoreVersion: String get() = core.bundledVersion()
     private val api = MihomoApi(store.secret)
 
-    private val _state = MutableStateFlow(UiState(settings = store.settings))
+    private val _state = MutableStateFlow(
+        UiState(
+            settings = store.settings,
+            mode = store.settings.mode,
+            paused = store.paused
+        )
+    )
     val state: StateFlow<UiState> = _state.asStateFlow()
 
     private var trafficJob: Job? = null
@@ -312,8 +318,12 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     private fun refreshStatus(light: Boolean = false) {
         val running = core.status()
         val version = if (running) api.version() ?: "" else ""
-        val mode = if (running) (api.configs()?.optString("mode") ?: "rule") else "rule"
-        val paused = running && mode == "direct"
+        val savedMode = store.settings.mode
+        val coreMode = if (running) (api.configs()?.optString("mode") ?: savedMode) else savedMode
+        val (paused, effectiveMode) = resolvePauseState(running, coreMode, savedMode, store.paused)
+        if (store.paused != paused) {
+            store.paused = paused
+        }
         if (running && !_state.value.coreRunning) {
             _state.update { it.copy(startedAt = System.currentTimeMillis()) }
             startStreams()
@@ -327,7 +337,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             it.copy(
                 coreRunning = running,
                 version = version,
-                mode = mode,
+                mode = effectiveMode,
                 paused = paused,
                 settings = store.settings,
                 profiles = store.profiles,
@@ -375,8 +385,9 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 toast("内核未响应，请查看日志")
                 return false
             }
+            store.paused = false
             api.setMode(store.settings.mode)
-            _state.update { it.copy(startedAt = System.currentTimeMillis()) }
+            _state.update { it.copy(startedAt = System.currentTimeMillis(), paused = false, mode = store.settings.mode) }
             startStreams()
             refreshProxies()
             return true
@@ -389,12 +400,15 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             _state.update { it.copy(busy = true) }
             try {
                 if (!core.status()) {
+                    store.paused = false
                     if (startEngine()) toast("代理已开启")
                 } else {
-                    val paused = _state.value.paused
-                    val modeCfg = if (store.settings.mode == "direct") "rule" else store.settings.mode
-                    val target = if (paused) modeCfg else "direct"
-                    api.setMode(target)
+                    val paused = _state.value.paused || store.paused
+                    val target = if (paused) store.settings.mode else "direct"
+                    val ok = api.setMode(target)
+                    if (ok) {
+                        store.paused = !paused
+                    }
                     toast(if (paused) "代理已恢复" else "代理已暂停（内核仍在运行）")
                 }
                 refreshStatus(light = true)
@@ -406,8 +420,19 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     fun stopCore() {
         viewModelScope.launch(Dispatchers.IO) {
+            store.paused = false
             core.stop()
-            _state.update { it.copy(coreRunning = false, upSpeed = 0, downSpeed = 0, nodes = emptyList(), groups = emptyList()) }
+            _state.update {
+                it.copy(
+                    coreRunning = false,
+                    paused = false,
+                    mode = store.settings.mode,
+                    upSpeed = 0,
+                    downSpeed = 0,
+                    nodes = emptyList(),
+                    groups = emptyList()
+                )
+            }
             toast("内核已停止")
         }
     }
@@ -423,6 +448,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     fun setMode(mode: String) {
         viewModelScope.launch(Dispatchers.IO) {
+            store.paused = false
             var s = store.settings
             s = s.copy(mode = mode)
             store.settings = s
@@ -567,6 +593,9 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 val yaml = composeActive()
                 if (writeValidated(yaml)) {
                     val ok = api.reloadConfig(CoreManager.CONFIG)
+                    if (ok && store.paused) {
+                        api.setMode("direct")
+                    }
                     toast(if (ok) "配置已热重载" else "配置已写入，重启内核后生效")
                 }
             }
@@ -854,6 +883,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                         return@launch
                     }
                 }
+                store.paused = false
                 api.setMode(store.settings.mode)
                 delay(300)
                 refreshProxies()
@@ -966,4 +996,22 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             refreshProxies()
         }
     }
+}
+
+/**
+ * Pure state resolver separating user-chosen "direct" mode from explicit pause.
+ *
+ * Returns `(paused, displayMode)`.
+ */
+internal fun resolvePauseState(
+    running: Boolean,
+    coreMode: String,
+    savedMode: String,
+    savedPaused: Boolean
+): Pair<Boolean, String> {
+    if (!running) return false to savedMode
+    if (savedPaused && coreMode == "direct") {
+        return true to savedMode
+    }
+    return false to coreMode
 }

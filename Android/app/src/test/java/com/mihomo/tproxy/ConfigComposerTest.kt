@@ -107,13 +107,44 @@ rules:
     }
 
     @Test
-    fun perAppWhitelistUsesIncludeUid() {
-        val s = settings.copy(perAppEnabled = true, perAppWhitelist = true, perAppUids = setOf(10086))
+    fun perAppWhitelistUsesIncludeUidAndKeepsProviderRules() {
+        val s = settings.copy(
+            perAppEnabled = true,
+            perAppWhitelist = true,
+            perAppPackages = setOf("org.telegram.messenger", "com.android.chrome"),
+            perAppUids = setOf(10086, 10087)
+        )
         val out = ConfigComposer.compose(clashSub, s)
         assertTrue(out.contains("include-uid:"))
         assertTrue(out.contains("    - 10086"))
+        assertTrue(out.contains("    - 10087"))
         assertFalse(out.contains("MATCH,DIRECT"))
+        assertTrue(out.contains("GEOIP,CN,DIRECT"))
+        assertTrue(out.contains("MATCH,PROXY"))
         dump("05-whitelist.yaml", out)
+    }
+
+    @Test
+    fun inlineRulesAndDirectHeaderAreHandledCleanly() {
+        val inline = """
+proxies:
+  - name: "HK 01"
+    type: ss
+    server: hk1.example.com
+    port: 443
+    cipher: aes-256-gcm
+    password: "pass1"
+proxy-groups:
+  - name: "PROXY"
+    type: select
+    proxies:
+      - "HK 01"
+rules: []
+""".trimIndent()
+        val out = ConfigComposer.compose(inline, settings.copy(mode = "direct", adBlock = true))
+        assertEquals(1, Regex("(?m)^rules:").findAll(out).count())
+        assertTrue(out.contains("mode: direct"))
+        assertTrue(out.contains("GEOSITE,category-ads-all,REJECT"))
     }
 
     @Test
