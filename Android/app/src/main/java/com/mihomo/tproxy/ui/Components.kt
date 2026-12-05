@@ -532,7 +532,7 @@ fun TrafficSparklineCard(
                             Modifier
                                 .size(7.dp)
                                 .clip(CircleShape)
-                                .background(status.download)
+                                .background(cs.primary)
                         )
                         Spacer(Modifier.width(6.dp))
                         Text(
@@ -561,7 +561,7 @@ fun TrafficSparklineCard(
                             Modifier
                                 .size(7.dp)
                                 .clip(CircleShape)
-                                .background(status.upload)
+                                .background(cs.tertiary)
                         )
                         Spacer(Modifier.width(6.dp))
                         Text(
@@ -598,9 +598,9 @@ fun TrafficSparklineCard(
 
             Spacer(Modifier.height(14.dp))
 
-            // Smooth dual-series Bezier sparkline
-            val downColor = status.download
-            val upColor = status.upload
+            // Smooth dual-series Bezier sparkline harmonized with active Material You colorScheme
+            val downColor = cs.primary
+            val upColor = cs.tertiary
             val gridColor = cs.outlineVariant.copy(alpha = 0.45f)
             Canvas(
                 modifier = Modifier
@@ -929,17 +929,32 @@ fun EmptyStateCard(
  * Clean region monogram badge for node lists — avoids inconsistent emoji rendering across fonts.
  */
 fun regionCodeOf(name: String): String {
+    // 1. Decode any Unicode regional-indicator flag pair (e.g. 🇺🇸 -> US, 🇯🇵 -> JP, 🇭🇰 -> HK)
+    var i = 0
+    while (i < name.length) {
+        val cp1 = name.codePointAt(i)
+        val c1 = Character.charCount(cp1)
+        if (cp1 in 0x1F1E6..0x1F1FF && i + c1 < name.length) {
+            val cp2 = name.codePointAt(i + c1)
+            if (cp2 in 0x1F1E6..0x1F1FF) {
+                val a = ('A'.code + (cp1 - 0x1F1E6)).toChar()
+                val b = ('A'.code + (cp2 - 0x1F1E6)).toChar()
+                return "$a$b"
+            }
+        }
+        i += c1
+    }
     val n = name.lowercase()
     return when {
-        n.contains("香港") || n.contains("hk") || n.contains("hong kong") -> "HK"
-        n.contains("台湾") || n.contains("台北") || n.contains("tw") || n.contains("taiwan") -> "TW"
-        n.contains("日本") || n.contains("东京") || n.contains("大阪") || n.contains("jp") || n.contains("japan") -> "JP"
-        n.contains("新加坡") || n.contains("狮城") || n.contains("sg") || n.contains("singapore") -> "SG"
-        n.contains("美国") || n.contains("洛杉矶") || n.contains("圣何塞") || n.contains("纽约") || n.contains("us") || n.contains("usa") -> "US"
-        n.contains("韩国") || n.contains("首尔") || n.contains("kr") || n.contains("korea") -> "KR"
-        n.contains("英国") || n.contains("伦敦") || n.contains("uk") -> "UK"
-        n.contains("德国") || n.contains("法兰克福") || n.contains("de ") -> "DE"
-        n.contains("法国") || n.contains("巴黎") || n.contains("fr ") -> "FR"
+        n.contains("香港") || n.contains("港·") || n.contains("hk") || n.contains("hong kong") -> "HK"
+        n.contains("台湾") || n.contains("台北") || n.contains("台·") || n.contains("tw") || n.contains("taiwan") -> "TW"
+        n.contains("日本") || n.contains("东京") || n.contains("大阪") || n.contains("日·") || n.contains("jp") || n.contains("japan") -> "JP"
+        n.contains("新加坡") || n.contains("狮城") || n.contains("新·") || n.contains("sg") || n.contains("singapore") -> "SG"
+        n.contains("美国") || n.contains("洛杉矶") || n.contains("圣何塞") || n.contains("纽约") || n.contains("盐湖城") || n.contains("凤凰城") || n.contains("美·") || n.contains("us") || n.contains("usa") -> "US"
+        n.contains("韩国") || n.contains("首尔") || n.contains("韩·") || n.contains("kr") || n.contains("korea") -> "KR"
+        n.contains("英国") || n.contains("伦敦") || n.contains("英·") || n.contains("uk") -> "UK"
+        n.contains("德国") || n.contains("法兰克福") || n.contains("德·") || n.contains("de ") -> "DE"
+        n.contains("法国") || n.contains("巴黎") || n.contains("法·") || n.contains("fr ") -> "FR"
         n.contains("荷兰") || n.contains("nl") -> "NL"
         n.contains("加拿大") || n.contains("canada") || n.contains("ca ") -> "CA"
         n.contains("澳大利亚") || n.contains("悉尼") || n.contains("au ") -> "AU"

@@ -132,6 +132,7 @@ class ExpressiveUiTest {
         assertEquals("JP", regionCodeOf("Tokyo JP 02"))
         assertEquals("SG", regionCodeOf("狮城高速"))
         assertEquals("US", regionCodeOf("洛杉矶 GIA"))
+        assertEquals("US", regionCodeOf("🇺🇸美·盐湖城|专线-DS1"))
         assertEquals("AUTO", regionCodeOf("♻️ 自动选择"))
     }
 
