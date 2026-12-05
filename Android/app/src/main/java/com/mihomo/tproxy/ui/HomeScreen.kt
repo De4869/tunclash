@@ -42,6 +42,7 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -76,6 +77,7 @@ fun HomeScreen(
     val state by vm.coreState.collectAsStateWithLifecycle()
     val proxies by vm.proxiesState.collectAsStateWithLifecycle()
     val outboundIp by vm.outboundIpState.collectAsStateWithLifecycle()
+    val speedTest by vm.speedTestState.collectAsStateWithLifecycle()
     val profiles by vm.profiles.collectAsStateWithLifecycle()
     val activeId by vm.activeId.collectAsStateWithLifecycle()
     val settings by vm.settings.collectAsStateWithLifecycle()
@@ -296,15 +298,15 @@ fun HomeScreen(
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 Button(
-                    onClick = { vm.speedTestAll() },
-                    enabled = state.coreRunning && !state.busy,
+                    onClick = { if (speedTest.running) vm.cancelSpeedTest() else vm.speedTestAll() },
+                    enabled = state.coreRunning || speedTest.running,
                     modifier = Modifier
                         .weight(1f)
                         .height(44.dp),
                     shape = RoundedCornerShape(18.dp),
                     contentPadding = PaddingValues(horizontal = 12.dp)
                 ) {
-                    if (state.busy) {
+                    if (speedTest.running || state.busy) {
                         ExpressiveLoadingIndicator(
                             modifier = Modifier.size(17.dp),
                             color = cs.onPrimary
@@ -313,7 +315,14 @@ fun HomeScreen(
                         Icon(Icons.Rounded.Speed, contentDescription = null, modifier = Modifier.size(17.dp))
                     }
                     Spacer(Modifier.width(6.dp))
-                    Text("一键测速", style = MaterialTheme.typography.labelLarge)
+                    Text(
+                        text = when {
+                            speedTest.running -> "${speedTest.done}/${speedTest.total} 取消"
+                            else -> "一键测速"
+                        },
+                        style = MaterialTheme.typography.labelLarge,
+                        maxLines = 1
+                    )
                 }
 
                 FilledTonalButton(
@@ -339,6 +348,31 @@ fun HomeScreen(
                         contentDescription = "更多操作"
                     )
                 }
+            }
+
+            if (speedTest.running) {
+                Spacer(Modifier.height(6.dp))
+                LinearProgressIndicator(
+                    progress = { speedTest.progress },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(3.dp),
+                    color = cs.primary,
+                    trackColor = cs.surfaceContainerHighest
+                )
+                val summary = buildString {
+                    append("测速中 ${speedTest.done}/${speedTest.total}")
+                    if (speedTest.alive > 0) append(" · 可用 ${speedTest.alive}")
+                    if (speedTest.fastestNode.isNotBlank()) {
+                        append(" · 最快 ${speedTest.fastestDelay}ms")
+                    }
+                }
+                Text(
+                    text = summary,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = cs.onSurfaceVariant,
+                    modifier = Modifier.padding(top = 2.dp)
+                )
             }
 
             AnimatedVisibility(

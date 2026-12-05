@@ -68,6 +68,7 @@ fun NodesScreen(vm: NodesViewModel) {
     val proxies by vm.proxiesState.collectAsStateWithLifecycle()
     val core by vm.coreState.collectAsStateWithLifecycle()
     val testingNodes by vm.testingNodes.collectAsStateWithLifecycle()
+    val speedTest by vm.speedTestState.collectAsStateWithLifecycle()
     LaunchedEffect(Unit) { vm.refreshProxies() }
 
     var query by remember { mutableStateOf("") }
@@ -119,18 +120,25 @@ fun NodesScreen(vm: NodesViewModel) {
                 )
             }
             Button(
-                onClick = { group?.let { vm.speedTestGroup(it.name) } },
-                enabled = core.coreRunning && !core.busy && group != null,
+                onClick = {
+                    if (speedTest.running) vm.cancelSpeedTest()
+                    else group?.let { vm.speedTestGroup(it.name) }
+                },
+                enabled = (core.coreRunning && group != null) || speedTest.running,
                 shape = CircleShape,
                 contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp)
             ) {
-                if (core.busy) {
+                if (speedTest.running || core.busy) {
                     ExpressiveLoadingIndicator(modifier = Modifier.size(16.dp), color = cs.onPrimary)
                 } else {
                     Icon(Icons.Rounded.Speed, contentDescription = null, modifier = Modifier.size(16.dp))
                 }
                 Spacer(Modifier.width(6.dp))
-                Text("全部测速", style = MaterialTheme.typography.labelLarge)
+                Text(
+                    text = if (speedTest.running) "${speedTest.done}/${speedTest.total} 取消" else "全部测速",
+                    style = MaterialTheme.typography.labelLarge,
+                    maxLines = 1
+                )
             }
         }
 

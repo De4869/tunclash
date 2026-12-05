@@ -9,11 +9,13 @@ import com.mihomo.tproxy.data.ProfileRepository
 import com.mihomo.tproxy.data.SettingsRepository
 import com.mihomo.tproxy.model.ConnectionsUiState
 import com.mihomo.tproxy.model.CoreUiState
+import com.mihomo.tproxy.model.DiagnosticsUiState
 import com.mihomo.tproxy.model.OutboundIpState
 import com.mihomo.tproxy.model.PlatformResult
 import com.mihomo.tproxy.model.Profile
 import com.mihomo.tproxy.model.ProxiesUiState
 import com.mihomo.tproxy.model.ProxySettings
+import com.mihomo.tproxy.model.SpeedTestState
 import com.mihomo.tproxy.model.TrafficUiState
 import com.mihomo.tproxy.model.UpdateUiState
 import kotlinx.coroutines.Dispatchers
@@ -32,6 +34,7 @@ class HomeViewModel(
     val trafficState: StateFlow<TrafficUiState> = coreRepo.trafficState
     val connectionsState: StateFlow<ConnectionsUiState> = coreRepo.connectionsState
     val outboundIpState: StateFlow<OutboundIpState> = coreRepo.outboundIpState
+    val speedTestState: StateFlow<SpeedTestState> = coreRepo.speedTestState
     val profiles: StateFlow<List<Profile>> = settingsRepo.profiles
     val activeId: StateFlow<String> = settingsRepo.activeId
     val settings: StateFlow<ProxySettings> = settingsRepo.settings
@@ -41,6 +44,7 @@ class HomeViewModel(
     fun toggleProxy() = coreRepo.toggleProxy()
     fun setMode(mode: String) = coreRepo.setMode(mode)
     fun speedTestAll() = coreRepo.speedTestAll()
+    fun cancelSpeedTest() = coreRepo.cancelSpeedTest()
     fun applySettings(s: ProxySettings) = coreRepo.applySettings(s)
     fun stopCore() = coreRepo.stopCore()
     fun retryRoot() = coreRepo.retryRoot()
@@ -52,6 +56,7 @@ class NodesViewModel(private val coreRepo: CoreRepository) : ViewModel() {
     val proxiesState: StateFlow<ProxiesUiState> = coreRepo.proxiesState
     val coreState: StateFlow<CoreUiState> = coreRepo.coreState
     val testingNodes: StateFlow<Set<String>> = coreRepo.testingNodes
+    val speedTestState: StateFlow<SpeedTestState> = coreRepo.speedTestState
 
     fun refreshProxies() {
         viewModelScope.launch(Dispatchers.IO) { coreRepo.refreshProxies() }
@@ -59,6 +64,7 @@ class NodesViewModel(private val coreRepo: CoreRepository) : ViewModel() {
 
     fun select(group: String, node: String) = coreRepo.selectNode(group, node)
     fun speedTestGroup(groupName: String) = coreRepo.speedTestGroup(groupName, autoSelectBest = false)
+    fun cancelSpeedTest() = coreRepo.cancelSpeedTest()
     fun testSingleNode(nodeName: String) = coreRepo.testSingleNode(nodeName)
 }
 
@@ -166,6 +172,7 @@ class SettingsViewModel(
     val coreState: StateFlow<CoreUiState> = coreRepo.coreState
     val connectionsState: StateFlow<ConnectionsUiState> = coreRepo.connectionsState
     val updateState: StateFlow<UpdateUiState> = coreRepo.updateState
+    val diagnosticsState: StateFlow<DiagnosticsUiState> = coreRepo.diagnosticsState
     val bundledCoreVersion: String get() = coreRepo.bundledCoreVersion
 
     fun setMode(mode: String) = coreRepo.setMode(mode)
@@ -189,6 +196,9 @@ class SettingsViewModel(
     fun checkCoreUpdate() = coreRepo.checkCoreUpdate()
     fun updateCore() = coreRepo.updateCore()
     fun checkAppUpdate() = coreRepo.checkAppUpdate()
+    fun refreshDiagnostics() = coreRepo.refreshDiagnostics()
+    fun emitMessage(msg: String) = coreRepo.emitMessage(msg)
+    fun exportDiagnostics(onReady: (String) -> Unit) = coreRepo.exportDiagnosticsReport(onReady)
     fun dismissAppUpdate() = coreRepo.dismissAppUpdate()
     fun restartCore() = coreRepo.restartCore()
     fun stopCore() = coreRepo.stopCore()
