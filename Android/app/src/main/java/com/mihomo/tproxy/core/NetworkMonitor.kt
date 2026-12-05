@@ -175,6 +175,21 @@ object NetworkRecovery {
         return true
     }
 
+    /**
+     * Interface name of Android's current default network (`wlan0`, `rmnet_data2`, ...).
+     *
+     * mihomo's `auto-detect-interface` relies on netlink route/rule dumps, which are not
+     * reliable for a root TUN on newer Android builds: it can log
+     * "Auto detect interface ... get empty name" and then fail every dial with
+     * "no such device". Android itself always knows the live uplink, so pin it explicitly.
+     */
+    fun currentUplinkInterface(ctx: Context): String {
+        val cm = ctx.applicationContext.getSystemService(Context.CONNECTIVITY_SERVICE)
+            as? ConnectivityManager ?: return ""
+        val network = cm.activeNetwork ?: return ""
+        return cm.getLinkProperties(network)?.interfaceName.orEmpty()
+    }
+
     private fun autoGroups(api: MihomoApi): List<String> {
         val proxies = api.proxies()?.optJSONObject("proxies") ?: return emptyList()
         val result = mutableListOf<String>()

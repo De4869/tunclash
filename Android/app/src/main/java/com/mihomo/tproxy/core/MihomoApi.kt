@@ -12,6 +12,11 @@ import java.net.URL
  */
 class MihomoApi(var secret: String = "mihomo-tproxy", var port: Int = 9090) {
 
+    /** HTTP status plus parsed body; a null [body] on a non-2xx status explains the failure. */
+    data class ApiResult(val status: Int, val body: JSONObject?) {
+        val ok: Boolean get() = status in 200..299
+    }
+
     private val base get() = "http://127.0.0.1:$port"
 
     private fun open(
@@ -137,14 +142,45 @@ class MihomoApi(var secret: String = "mihomo-tproxy", var port: Int = 9090) {
     fun select(group: String, node: String): Boolean =
         request("PUT", "/proxies/" + enc(group), "{\"name\":\"" + esc(node) + "\"}")
 
-    fun delay(node: String, url: String = "http://www.gstatic.com/generate_204", timeoutMs: Int = 3000): Int {
+    fun delay(node: String, url: String = DELAY_TEST_URL, timeoutMs: Int = 3000): Int {
         val j = get("/proxies/" + enc(node) + "/delay?timeout=" + timeoutMs + "&url=" + enc(url), timeoutMs + 2500)
         return j?.optInt("delay", 0) ?: 0
     }
 
     /** Server side parallel latency test for every member of a group. */
-    fun groupDelay(group: String, url: String = "http://www.gstatic.com/generate_204", timeoutMs: Int = 3000): org.json.JSONObject? =
-        get("/group/" + enc(group) + "/delay?url=" + enc(url) + "&timeout=" + timeoutMs, timeoutMs + 20000)
+    fun groupDelay(group: String, url: String = DELAY_TEST_URL, timeoutMs: Int = 3000): org.json.JSONObject? =
+        groupDelayResult(group, url, timeoutMs)?.takeIf { it.ok }?.body
+
+    /**
+     * Same call as [groupDelay] but keeps the HTTP status, so callers can tell a dead
+     * controller (null result) from e.g. 504 "all proxies timed out" or a 401 secret mismatch.
+     *
+     * Note: mihomo treats `timeout` as the deadline for the WHOLE group test, not per node.
+     */
+    fun groupDelayResult(
+        group: String,
+        url: String = DELAY_TEST_URL,
+        timeoutMs: Int = 3000
+    ): ApiResult? = runCatching {
+        val c = open(
+            "/group/" + enc(group) + "/delay?url=" + enc(url) + "&timeout=" + timeoutMs,
+            "GET",
+            timeoutMs + 20000
+        )
+        try {
+            val status = c.responseCode
+            val text = readBody(c)
+            ApiResult(status, text?.takeIf { it.isNotBlank() }?.let { body ->
+                runCatching { JSONObject(body) }.getOrNull()
+            })
+        } finally { c.disconnect() }
+    }.getOrNull()
+
+    /** Reads either the normal or the error stream so non-2xx bodies are not lost. */
+    private fun readBody(c: HttpURLConnection): String? = runCatching {
+        val stream = if (c.responseCode in 200..299) c.inputStream else c.errorStream
+        stream?.bufferedReader()?.use { it.readText() }
+    }.getOrNull()
 
     fun reloadConfig(path: String): Boolean =
         request("PUT", "/configs?force=true", "{\"path\":\"" + esc(path) + "\"}", 15000)
@@ -169,4 +205,9 @@ class MihomoApi(var secret: String = "mihomo-tproxy", var port: Int = 9090) {
 
     private fun esc(s: String) = s.replace("\\", "\\\\").replace("\"", "\\\"")
     private fun enc(s: String) = java.net.URLEncoder.encode(s, "UTF-8").replace("+", "%20")
+
+    companion object {
+        /** 204 endpoint used for latency/health probes (also the group test default in mihomo). */
+        const val DELAY_TEST_URL = "http://www.gstatic.com/generate_204"
+    }
 }

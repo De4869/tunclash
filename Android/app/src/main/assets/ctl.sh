@@ -202,6 +202,18 @@ start_netwatch() {
   echo $! > "$WATCH_PIDF"
 }
 
+# mihomo's auto-detect-interface can return an empty name under a root TUN on
+# Android 14+ ("Auto detect interface ... get empty name"), after which every dial
+# fails with "no such device" and DNS stops resolving. Pin the live default uplink
+# explicitly on start; the app and netwatch keep it updated afterwards.
+pin_uplink() {
+  up_if=$(default_uplink_iface)
+  if [ -n "$up_if" ]; then
+    raw_http PATCH /configs "{\"interface-name\":\"$up_if\"}" >/dev/null
+  fi
+  return 0
+}
+
 start() {
   if is_running; then echo "already running"; return 0; fi
   rm -f "$PIDF"
@@ -217,6 +229,7 @@ start() {
   while [ $i -lt 80 ]; do
     if grep -q "RESTful API listening" $LOGF 2>/dev/null; then
       block_tun_ipv6
+      pin_uplink
       start_netwatch
       echo started
       return 0
@@ -226,6 +239,7 @@ start() {
     i=$((i+1))
   done
   block_tun_ipv6
+  pin_uplink
   start_netwatch
   echo started
   return 0

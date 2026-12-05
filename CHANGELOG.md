@@ -1,5 +1,13 @@
 # Changelog
 
+## 未发布
+
+**修复**
+
+- 修复 Android 14+ / HyperOS 上 root TUN 偶发「网卡自动探测为空」导致内核所有拨号 `no such device`、DNS 全部解析失败的问题：启动内核、热重载配置后自动把控制器 `interface-name` 固定到 Android 当前默认网络（并在状态轮询时自愈），不再依赖 mihomo 的 `auto-detect-interface`
+- 修复「一键测速」把任何失败都误报成「测速失败，请确认内核在运行」：现在区分内核无响应 / 401 鉴权失败 / 404 策略组不存在 / 504 整组超时，并给出对应提示
+- 测速整组超时由 3 秒放宽到 8 秒（mihomo 的 `timeout` 是整组总截止时间，大策略组 3 秒容易全员超时）
+
 ## v1.4.0
 
 **重大升级 · Material 3 Expressive 全新视觉与品牌图标**
