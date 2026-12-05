@@ -28,7 +28,6 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -38,7 +37,7 @@ import kotlin.math.min
 import kotlin.math.sin
 
 private val VECTOR_FLAG_CODES = setOf(
-    "JP", "US", "HK", "SG", "KR", "GB", "UK", "DE", "FR", "NL",
+    "JP", "US", "HK", "MO", "SG", "KR", "GB", "UK", "DE", "FR", "NL",
     "CA", "AU", "CH", "RU", "IN", "TR", "IT", "SE", "VN", "TH",
     "MY", "PL", "UA", "IE", "ES", "BR", "CN"
 )
@@ -116,23 +115,6 @@ fun RegionFlagAvatar(
                     )
                 }
             }
-            target == "TW" -> {
-                // Avoid CN-ROM missing/crossed-out emoji glyph for TW by showing a clean tonal badge
-                Box(
-                    modifier = modifier
-                        .size(size)
-                        .clip(shape)
-                        .background(if (selected) cs.primary else cs.surfaceContainerHigh)
-                        .border(if (selected) 0.dp else 0.75.dp, borderColor, shape),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Text(
-                        text = "TW",
-                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
-                        color = if (selected) cs.onPrimary else cs.onSurfaceVariant
-                    )
-                }
-            }
             isTwoLetterIso(target) -> {
                 Box(
                     modifier = modifier
@@ -170,6 +152,7 @@ fun RegionFlagAvatar(
 
 internal fun normalizeFlagCode(code: String): String = when (val u = code.trim().uppercase()) {
     "UK" -> "GB"
+    "TW" -> "CN"
     else -> u
 }
 
@@ -237,6 +220,24 @@ private fun DrawScope.drawVectorFlag(code: String) {
                 )
             }
             drawCircle(Color(0xFFDE2910), radius = min(w, h) * 0.055f, center = Offset(cx, cy))
+        }
+        "MO" -> {
+            drawRect(Color(0xFF00785E))
+            val cx = w * 0.5f
+            // Five golden stars arching above the white lotus
+            val starR = min(w, h) * 0.055f
+            drawStar5(Offset(cx, h * 0.24f), starR * 1.25f, Color(0xFFFFDE00))
+            drawStar5(Offset(w * 0.34f, h * 0.30f), starR, Color(0xFFFFDE00))
+            drawStar5(Offset(w * 0.66f, h * 0.30f), starR, Color(0xFFFFDE00))
+            drawStar5(Offset(w * 0.23f, h * 0.41f), starR * 0.9f, Color(0xFFFFDE00))
+            drawStar5(Offset(w * 0.77f, h * 0.41f), starR * 0.9f, Color(0xFFFFDE00))
+            // Stylized 3-petal white lotus + bridge & wave bars
+            val pr = min(w, h) * 0.13f
+            drawCircle(Color(0xFFFFFFFF), radius = pr, center = Offset(cx, h * 0.54f))
+            drawCircle(Color(0xFFFFFFFF), radius = pr * 0.88f, center = Offset(w * 0.36f, h * 0.60f))
+            drawCircle(Color(0xFFFFFFFF), radius = pr * 0.88f, center = Offset(w * 0.64f, h * 0.60f))
+            drawRect(Color(0xFFFFFFFF), Offset(w * 0.24f, h * 0.72f), Size(w * 0.52f, h * 0.06f))
+            drawRect(Color(0xFFFFFFFF), Offset(w * 0.32f, h * 0.82f), Size(w * 0.36f, h * 0.05f))
         }
         "SG" -> {
             drawRect(Color(0xFFED2939), topLeft = Offset.Zero, size = Size(w, h * 0.52f))

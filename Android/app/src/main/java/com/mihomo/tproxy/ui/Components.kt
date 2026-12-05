@@ -1053,6 +1053,7 @@ fun regionCodeOf(name: String): String {
     val n = name.lowercase()
     return when {
         n.contains("香港") || n.contains("港·") || n.contains("hk") || n.contains("hong kong") -> "HK"
+        n.contains("澳门") || n.contains("澳·") || n.contains("macau") || n.contains("macao") || n.contains("mo ") -> "MO"
         n.contains("台湾") || n.contains("台北") || n.contains("台·") || n.contains("tw") || n.contains("taiwan") -> "TW"
         n.contains("日本") || n.contains("东京") || n.contains("大阪") || n.contains("日·") || n.contains("jp") || n.contains("japan") -> "JP"
         n.contains("新加坡") || n.contains("狮城") || n.contains("新·") || n.contains("sg") || n.contains("singapore") -> "SG"

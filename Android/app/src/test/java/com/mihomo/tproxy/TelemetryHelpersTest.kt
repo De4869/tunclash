@@ -98,8 +98,11 @@ class TelemetryHelpersTest {
     }
 
     @Test
-    fun flagHelpersNormalizeUkAndEncodeIsoFlagEmoji() {
+    fun flagHelpersNormalizeUkAndTwAndEncodeIsoFlagEmoji() {
         assertEquals("GB", normalizeFlagCode("uk"))
+        assertEquals("CN", normalizeFlagCode("tw"))
+        assertEquals("HK", normalizeFlagCode("hk"))
+        assertEquals("MO", normalizeFlagCode("mo"))
         assertEquals("JP", normalizeFlagCode("jp"))
         assertTrue(isTwoLetterIso("JP"))
         assertFalse(isTwoLetterIso("AUTO"))
