@@ -8,6 +8,11 @@
 - 发布流程加签名校验（`apksigner verify --print-certs`）、单测、以及 Gradle `versionName` 与 `module.prop` 的一致性检查；缺少签名密钥时直接失败，不再产出可发布的包。
 - 关闭 release 包的 `debuggable`，`run-as` 不能再读走订阅与凭据。
 
+**修复（内核装载）**
+
+- 修复全新安装时「内核安装失败」：aapt 在打包时会把 `assets/mihomo.gz` 解压并去掉 `.gz` 后缀，包内条目实际叫 `mihomo`，而加载代码只认 `mihomo.gz`。现在两种命名都支持，并且对解压后的裸 ELF 做了大小校验。
+- 内核版本号不再硬编码：`fetch-deps.sh` 把实际下载的版本写进 `assets/core.version` 与 `module/core.version`，App 安装后以 `mihomo -v` 的真实输出写入 `.version`，模块安装脚本也从 `core.version` 读取。刚装好就提示「发现新内核」的假阳性随之消失。
+
 ## v1.3.2
 
 **优化**

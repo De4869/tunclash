@@ -172,7 +172,7 @@ fun SettingsScreen(
                     Pill(if (state.coreRunning) "RUNNING" else "STOPPED", if (state.coreRunning) Palette.ok else Palette.textFaint)
                 }
                 Divider()
-                SettingRow("检查更新", "当前内核 " + (state.version.ifBlank { com.mihomo.tproxy.core.CoreManager.VERSION_TAG }), onClick = { vm.checkUpdate() })
+                SettingRow("检查更新", "当前内核 " + (state.version.ifBlank { vm.bundledCoreVersion }), onClick = { vm.checkUpdate() })
                 if (state.updateVersion.isNotBlank()) {
                     Divider()
                     SettingRow(
