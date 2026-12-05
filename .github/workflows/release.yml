@@ -11,6 +11,11 @@ permissions:
 jobs:
   build:
     runs-on: ubuntu-latest
+
+    env:
+      ANDROID_SDK: /usr/local/lib/android/sdk
+      BUILD_TOOLS: "36.1.0"
+
     steps:
       - uses: actions/checkout@v4
 
@@ -21,30 +26,69 @@ jobs:
 
       - name: Android SDK packages
         run: |
-          SDKMANAGER="${ANDROID_HOME:-/usr/local/lib/android/sdk}/cmdline-tools/latest/bin/sdkmanager"
+          SDKMANAGER="${ANDROID_HOME:-$ANDROID_SDK}/cmdline-tools/latest/bin/sdkmanager"
           [ -x "$SDKMANAGER" ] || SDKMANAGER="$(command -v sdkmanager)"
           yes | "$SDKMANAGER" --licenses > /dev/null || true
-          "$SDKMANAGER" "platforms;android-36" "build-tools;36.1.0" > /dev/null
+          "$SDKMANAGER" "platforms;android-36" "build-tools;${BUILD_TOOLS}" > /dev/null
+
+      - uses: gradle/actions/setup-gradle@v4
 
       - name: Fetch core + geo
         run: bash scripts/fetch-deps.sh
 
-      - name: Build APK
+      - name: Unit tests
+        run: cd Android && ./gradlew testDebugUnitTest --no-daemon --console=plain
+
+      - name: Version consistency
+        run: |
+          GV=$(grep -oP 'versionName\s*=\s*"\K[^"]+' Android/app/build.gradle.kts)
+          MV=$(grep -oP '^version=v\K.*' module/module.prop)
+          if [ "$GV" != "$MV" ]; then
+            echo "::error::Gradle versionName ($GV) != module.prop version ($MV)"
+            exit 1
+          fi
+
+      - name: Decode release keystore
+        env:
+          KEYSTORE_B64: ${{ secrets.TUNCLASH_KEYSTORE_BASE64 }}
+        run: |
+          if [ -z "$KEYSTORE_B64" ]; then
+            echo "::error::secret TUNCLASH_KEYSTORE_BASE64 is missing - refusing to publish an unsigned/debug-signed build"
+            exit 1
+          fi
+          printf '%s' "$KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/release.jks"
+          test -s "$RUNNER_TEMP/release.jks"
+
+      - name: Build signed APK
+        env:
+          TUNCLASH_KEYSTORE: ${{ runner.temp }}/release.jks
+          TUNCLASH_KEYSTORE_PASSWORD: ${{ secrets.TUNCLASH_KEYSTORE_PASSWORD }}
+          TUNCLASH_KEY_ALIAS: ${{ secrets.TUNCLASH_KEY_ALIAS }}
+          TUNCLASH_KEY_PASSWORD: ${{ secrets.TUNCLASH_KEY_PASSWORD }}
         run: |
           cd Android
           chmod +x gradlew || true
-          ./gradlew assembleDebug --no-daemon --console=plain
+          ./gradlew assembleRelease --no-daemon --console=plain
+
+      - name: Verify signature
+        run: |
+          APK=$(ls Android/app/build/outputs/apk/release/*.apk | head -1)
+          case "$APK" in
+            *unsigned*) echo "::error::release APK is unsigned"; exit 1 ;;
+          esac
+          "${ANDROID_HOME:-$ANDROID_SDK}/build-tools/${BUILD_TOOLS}/apksigner" verify --verbose --print-certs "$APK"
+          echo "APK=$APK" >> "$GITHUB_ENV"
 
       - name: Package artifacts
         run: |
           TAG="${GITHUB_REF_NAME:-dev}"
-          cp Android/app/build/outputs/apk/debug/app-debug.apk "TunClash-${TAG}.apk"
+          cp "$APK" "TunClash-${TAG}.apk"
           (cd module && zip -qr "../TunClash-Module-${TAG}.zip" .)
+          sha256sum "TunClash-${TAG}.apk" "TunClash-Module-${TAG}.zip" > "TunClash-${TAG}.sha256"
           python3 - "$TAG" <<'PY'
-          import json, os, sys
+          import json, os, re, sys
           tag = sys.argv[1]
           repo = os.environ["GITHUB_REPOSITORY"]
-          import re
           prop = open("module/module.prop").read()
           vc = int(re.search(r"versionCode=(\d+)", prop).group(1))
           data = {
@@ -76,4 +120,5 @@ jobs:
           files: |
             TunClash-*.apk
             TunClash-Module-*.zip
+            TunClash-*.sha256
             update.json

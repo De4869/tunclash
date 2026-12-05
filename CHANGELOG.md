@@ -1,5 +1,13 @@
 # Changelog
 
+## v1.3.3
+
+**修复**
+
+- 发布包改用固定 release keystore 签名。此前 release 走的是 `assembleDebug`，每次 CI 生成的 debug 证书都不一样，导致覆盖安装失败、用户必须卸载重装（订阅与设置一起丢失）。**v1.3.3 是最后一个需要卸载重装的版本**，之后可以正常覆盖升级。
+- 发布流程加签名校验（`apksigner verify --print-certs`）、单测、以及 Gradle `versionName` 与 `module.prop` 的一致性检查；缺少签名密钥时直接失败，不再产出可发布的包。
+- 关闭 release 包的 `debuggable`，`run-as` 不能再读走订阅与凭据。
+
 ## v1.3.2
 
 **优化**

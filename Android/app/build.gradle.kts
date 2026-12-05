@@ -4,6 +4,15 @@ plugins {
     id("org.jetbrains.kotlin.plugin.compose")
 }
 
+// Release signing comes from the environment (CI secrets) or from a local
+// gradle.properties. Without it assembleRelease still runs, but it emits an
+// unsigned APK on purpose: a debug-signed "release" gets a fresh certificate
+// on every CI run and cannot update an already installed app.
+val keystorePath: String? =
+    System.getenv("TUNCLASH_KEYSTORE") ?: (findProperty("tunclash.keystore") as String?)
+val keystoreFile = keystorePath?.let { file(it) }
+val signingReady = keystoreFile?.exists() == true
+
 android {
     namespace = "com.mihomo.tproxy"
     compileSdk = 36
@@ -12,18 +21,34 @@ android {
         applicationId = "com.mihomo.tproxy"
         minSdk = 26
         targetSdk = 36
-        versionCode = 15
-        versionName = "1.3.2"
+        versionCode = 16
+        versionName = "1.3.3"
     }
 
     buildFeatures {
         buildConfig = true
     }
 
+    signingConfigs {
+        if (signingReady) {
+            create("release") {
+                storeFile = keystoreFile
+                storePassword = System.getenv("TUNCLASH_KEYSTORE_PASSWORD")
+                    ?: (findProperty("tunclash.keystorePassword") as String?)
+                keyAlias = System.getenv("TUNCLASH_KEY_ALIAS")
+                    ?: (findProperty("tunclash.keyAlias") as String?)
+                keyPassword = System.getenv("TUNCLASH_KEY_PASSWORD")
+                    ?: (findProperty("tunclash.keyPassword") as String?)
+            }
+        }
+    }
+
     buildTypes {
         release {
             isMinifyEnabled = false
+            isDebuggable = false
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
+            if (signingReady) signingConfig = signingConfigs.getByName("release")
         }
         debug {
             isMinifyEnabled = false
