@@ -1,0 +1,10 @@
+# Shell scripts are executed on the device (Android /system/bin/sh) and in CI.
+# A CRLF checkout turns them into broken scripts: on-device `sh ctl.sh status`
+# fails with "return: bad number: 1" / ": inaccessible or not found".
+*.sh    text eol=lf
+gradlew text eol=lf
+
+# Windows wrappers keep CRLF.
+*.bat   text eol=crlf
+*.cmd   text eol=crlf
+*.ps1   text eol=crlf
