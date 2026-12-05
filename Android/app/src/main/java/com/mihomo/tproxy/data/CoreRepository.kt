@@ -939,10 +939,20 @@ class CoreRepository(
                 core.stop()
                 delay(400)
                 if (startEngine()) {
+                    core.clearBackup()
                     _updateState.update { it.copy(coreUpdateVersion = "", coreUpdateUrl = "") }
                     emitMessage("内核已更新到 $version")
+                } else if (core.restoreBackup()) {
+                    emitMessage("新内核启动失败，正在回滚…")
+                    core.stop()
+                    delay(400)
+                    if (startEngine()) {
+                        emitMessage("已回滚到上一个可用内核")
+                    } else {
+                        emitMessage("回滚后仍启动失败，请在设置里重新安装内核")
+                    }
                 } else {
-                    emitMessage("内核已替换，但启动失败，请查看日志")
+                    emitMessage("内核已替换，但启动失败且没有可回滚版本，请查看日志")
                 }
             } finally {
                 _updateState.update { it.copy(updatingCore = false) }
