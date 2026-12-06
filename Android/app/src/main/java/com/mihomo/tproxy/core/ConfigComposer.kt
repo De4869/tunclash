@@ -231,6 +231,7 @@ object ConfigComposer {
 
     private fun rulesFor(s: ProxySettings, target: String, includeDirect: Boolean = true): List<String> {
         val rules = mutableListOf<String>()
+        rules += customRules(s.customRulesTop)
         rules += playCdnRules(target)
         rules += adProviderRules(s)
         rules += adRules(s)
@@ -249,8 +250,14 @@ object ConfigComposer {
             rules += "IP-CIDR,224.0.0.0/4,DIRECT,no-resolve"
         }
         when (s.rulePreset) {
-            "global" -> rules += "MATCH," + target
-            "direct" -> rules += "MATCH,DIRECT"
+            "global" -> {
+                rules += customRules(s.customRulesBottom)
+                rules += "MATCH," + target
+            }
+            "direct" -> {
+                rules += customRules(s.customRulesBottom)
+                rules += "MATCH,DIRECT"
+            }
             else -> {
                 // domain based first: domestic DNS answers for blocked domains are often polluted,
                 // so GEOIP,CN alone would send google/youtube DIRECT.
@@ -286,6 +293,7 @@ object ConfigComposer {
                 rules += "DOMAIN-SUFFIX,cn,DIRECT"
                 rules += "GEOSITE,cn,DIRECT"
                 rules += "GEOIP,CN,DIRECT"
+                rules += customRules(s.customRulesBottom)
                 rules += "MATCH," + target
             }
         }
@@ -434,6 +442,9 @@ object ConfigComposer {
         return b.toString()
     }
 
+    private fun customRules(raw: String): List<String> = raw.lineSequence()
+        .map { it.trim() }.filter { it.isNotBlank() }.toList()
+
     // ---------------------------------------------------------------- public
 
     private fun buildConfig(rawNodes: List<Node>, s: ProxySettings): String {
@@ -462,8 +473,14 @@ object ConfigComposer {
         val nodes = if (isLinks) nodesOf(text) else nodesOf(text)
         if (isLinks) return buildConfig(dedupe(nodes), s)
         if (!Yaml.hasProxies(text) && nodes.isEmpty()) {
-            // provider based or broken config: keep verbatim but apply overrides
-            return header(s) + "\n" + Yaml.stripManaged(text).trim() + "\n"
+            // Provider-only configs still need the same managed rule pipeline. Keeping
+            // the original nodes/providers does not make custom or ad rules optional.
+            var stripped = withProviders(Yaml.stripManaged(text).trim(), s)
+            val top = customRules(s.customRulesTop) + adProviderRules(s) + adRules(s)
+            if (top.isNotEmpty()) stripped = Yaml.insertRules(stripped, top)
+            val bottom = customRules(s.customRulesBottom)
+            if (bottom.isNotEmpty()) stripped = Yaml.appendRules(stripped, bottom)
+            return header(s) + "\n" + stripped + "\n"
         }
         if (nodes.isEmpty()) return buildConfig(emptyList(), s)
         val hasGroups = Regex("(?m)^proxy-groups:").containsMatchIn(text)
@@ -485,10 +502,10 @@ object ConfigComposer {
                 smart += "GEOSITE,cn,DIRECT"
             }
         }
-        val extraRules = playCdn + adProviderRules(s) + adRules(s) + smart
-        if (extraRules.isNotEmpty()) {
-            stripped = Yaml.insertRules(stripped, extraRules)
-        }
+        val extraRules = customRules(s.customRulesTop) + playCdn + adProviderRules(s) + adRules(s) + smart
+        if (extraRules.isNotEmpty()) stripped = Yaml.insertRules(stripped, extraRules)
+        val bottom = customRules(s.customRulesBottom)
+        if (bottom.isNotEmpty()) stripped = Yaml.appendRules(stripped, bottom)
         return header(s) + "\n" + stripped + "\n"
     }
 

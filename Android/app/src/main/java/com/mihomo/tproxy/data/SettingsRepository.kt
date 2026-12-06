@@ -112,39 +112,33 @@ class SettingsRepository(
         synchronized(writeLock) {
             _profiles.value = copy
         }
-        val encoded = encodeProfiles(copy)
-        scope.launch { dataStore.edit { it[KEY_PROFILES] = encoded } }
+        scope.launch {
+            dataStore.edit { it[KEY_PROFILES] = encodeProfiles(_profiles.value) }
+        }
     }
 
     fun upsertProfile(p: Profile) {
-        val updated = synchronized(writeLock) {
+        synchronized(writeLock) {
             val list = _profiles.value.toMutableList()
             val idx = list.indexOfFirst { it.id == p.id }
             if (idx >= 0) list[idx] = p else list.add(p)
-            val snap = list.toList()
-            _profiles.value = snap
-            snap
+            _profiles.value = list.toList()
         }
-        val encoded = encodeProfiles(updated)
-        scope.launch { dataStore.edit { it[KEY_PROFILES] = encoded } }
+        scope.launch {
+            // A slow earlier write must not persist a stale concurrent snapshot.
+            dataStore.edit { it[KEY_PROFILES] = encodeProfiles(_profiles.value) }
+        }
     }
 
     fun removeProfile(id: String) {
-        var clearedActive = false
-        val updated = synchronized(writeLock) {
-            val snap = _profiles.value.filterNot { it.id == id }
-            _profiles.value = snap
-            if (_activeId.value == id) {
-                _activeId.value = ""
-                clearedActive = true
-            }
-            snap
+        synchronized(writeLock) {
+            _profiles.value = _profiles.value.filterNot { it.id == id }
+            if (_activeId.value == id) _activeId.value = ""
         }
-        val encoded = encodeProfiles(updated)
         scope.launch {
             dataStore.edit {
-                it[KEY_PROFILES] = encoded
-                if (clearedActive) it[KEY_ACTIVE] = ""
+                it[KEY_PROFILES] = encodeProfiles(_profiles.value)
+                if (_activeId.value.isBlank()) it[KEY_ACTIVE] = ""
             }
         }
     }
@@ -213,6 +207,13 @@ class SettingsRepository(
                     }
                 } ?: emptyList(),
                 bootStart = j.optBoolean("bootStart", false),
+                wifiPolicyEnabled = j.optBoolean("wifiPolicyEnabled", false),
+                wifiPolicyMode = j.optString("wifiPolicyMode", "blacklist"),
+                wifiBlacklist = j.optString("wifiBlacklist", ""),
+                wifiWhitelist = j.optString("wifiWhitelist", ""),
+                proxyOnNonWifi = j.optBoolean("proxyOnNonWifi", true),
+                customRulesTop = j.optString("customRulesTop", ""),
+                customRulesBottom = j.optString("customRulesBottom", ""),
                 secret = secret
             )
         }
@@ -247,6 +248,13 @@ class SettingsRepository(
                 }
             })
             j.put("bootStart", v.bootStart)
+            j.put("wifiPolicyEnabled", v.wifiPolicyEnabled)
+            j.put("wifiPolicyMode", v.wifiPolicyMode)
+            j.put("wifiBlacklist", v.wifiBlacklist)
+            j.put("wifiWhitelist", v.wifiWhitelist)
+            j.put("proxyOnNonWifi", v.proxyOnNonWifi)
+            j.put("customRulesTop", v.customRulesTop)
+            j.put("customRulesBottom", v.customRulesBottom)
             return j.toString()
         }
 

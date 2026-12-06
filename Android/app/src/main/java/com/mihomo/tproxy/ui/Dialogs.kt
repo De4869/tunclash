@@ -44,8 +44,8 @@ import java.util.Date
 import java.util.Locale
 
 @Composable
-fun AddProfileDialog(vm: SubsViewModel, onDismiss: () -> Unit) {
-    var text by remember { mutableStateOf("") }
+fun AddProfileDialog(vm: SubsViewModel, onDismiss: () -> Unit, initialText: String = "") {
+    var text by remember(initialText) { mutableStateOf(initialText) }
     var loading by remember { mutableStateOf(false) }
     val cs = MaterialTheme.colorScheme
 

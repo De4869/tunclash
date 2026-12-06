@@ -550,38 +550,6 @@ fun TrafficSparklineCard(
                         )
                         Spacer(Modifier.width(6.dp))
                         Text(
-                            "下载",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = cs.onSurfaceVariant
-                        )
-                    }
-                    Spacer(Modifier.height(1.dp))
-                    Text(
-                        text = fmtSpeed(traffic.downSpeed),
-                        style = MaterialTheme.typography.titleMedium.copy(
-                            fontWeight = FontWeight.SemiBold,
-                            fontFeatureSettings = "tnum"
-                        ),
-                        color = cs.onSurface,
-                        maxLines = 1
-                    )
-                    Text(
-                        text = "累计 ${fmtBytes(traffic.downTotal)}",
-                        style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
-                        color = cs.onSurfaceVariant
-                    )
-                }
-
-                Column(Modifier.weight(1f)) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Box(
-                            Modifier
-                                .size(7.dp)
-                                .clip(CircleShape)
-                                .background(cs.tertiary)
-                        )
-                        Spacer(Modifier.width(6.dp))
-                        Text(
                             "上传",
                             style = MaterialTheme.typography.labelMedium,
                             color = cs.onSurfaceVariant
@@ -599,6 +567,38 @@ fun TrafficSparklineCard(
                     )
                     Text(
                         text = "累计 ${fmtBytes(traffic.upTotal)}",
+                        style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                        color = cs.onSurfaceVariant
+                    )
+                }
+
+                Column(Modifier.weight(1f)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Box(
+                            Modifier
+                                .size(7.dp)
+                                .clip(CircleShape)
+                                .background(cs.primary)
+                        )
+                        Spacer(Modifier.width(6.dp))
+                        Text(
+                            "下载",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = cs.onSurfaceVariant
+                        )
+                    }
+                    Spacer(Modifier.height(1.dp))
+                    Text(
+                        text = fmtSpeed(traffic.downSpeed),
+                        style = MaterialTheme.typography.titleMedium.copy(
+                            fontWeight = FontWeight.SemiBold,
+                            fontFeatureSettings = "tnum"
+                        ),
+                        color = cs.onSurface,
+                        maxLines = 1
+                    )
+                    Text(
+                        text = "累计 ${fmtBytes(traffic.downTotal)}",
                         style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
                         color = cs.onSurfaceVariant
                     )

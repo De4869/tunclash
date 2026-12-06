@@ -120,13 +120,13 @@ class MihomoApiTest {
         assertTrue(result.reboundInterface)
         assertTrue(result.closedConnections)
         assertTrue(result.flushedDns)
-        assertEquals(2, result.probedGroups)
+        assertEquals(1, result.probedGroups)
         assertEquals("Wi-Fi", result.transportLabel)
         assertEquals("wlan0", result.interfaceName)
         assertTrue(requests.any { it.startsWith("PATCH /configs") })
         assertTrue(requests.any { it.startsWith("DELETE /connections") })
         assertTrue(requests.any { it.startsWith("POST /cache/dns/flush") })
-        assertEquals(2, requests.count { it.startsWith("GET /group/") })
+        assertEquals(1, requests.count { it.startsWith("GET /group/") })
     }
 
     @Test

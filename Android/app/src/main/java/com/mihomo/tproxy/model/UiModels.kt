@@ -55,7 +55,10 @@ data class ActiveConnection(
     val chains: List<String>,
     val upload: Long,
     val download: Long,
-    val startTime: String
+    val startTime: String,
+    val process: String = "",
+    val packageName: String = "",
+    val uid: Int? = null
 ) {
     val displayHost: String
         get() = host.ifBlank { destinationIp }.ifBlank { "未知目标" }
@@ -66,6 +69,46 @@ data class ActiveConnection(
 
     val outboundNode: String
         get() = chains.firstOrNull().orEmpty()
+
+    val appLabel: String
+        get() = packageName.ifBlank { process.substringBefore(':').ifBlank { "未知应用" } }
+
+    /** Only a valid Android package can be passed to the per-app settings API. */
+    val proxyPackage: String?
+        get() = packageName.takeIf { it.matches(Regex("[A-Za-z][A-Za-z0-9_]*(\\.[A-Za-z0-9_]+)+")) }
+
+    /** Normalizes mihomo's optional process metadata without trusting arbitrary JSON values. */
+    companion object {
+        private fun safePackage(raw: String, process: String): String {
+            val candidate = raw.ifBlank { process.substringBefore(':') }.trim()
+            return if (candidate.matches(Regex("[A-Za-z][A-Za-z0-9_]*(\\.[A-Za-z0-9_]+)+"))) candidate else ""
+        }
+
+        internal fun fromJson(o: JSONObject): ActiveConnection {
+            val meta = o.optJSONObject("metadata") ?: JSONObject()
+            val process = meta.optString("process").trim().take(512)
+            val rawPackage = meta.optString("package").ifBlank { meta.optString("packageName") }
+            val uid = when (val value = meta.opt("uid")) {
+                is Number -> value.toInt()
+                is String -> value.toIntOrNull()
+                else -> null
+            }?.takeIf { it >= 0 && it <= 1_000_000 }
+            val chainsArr = o.optJSONArray("chains")
+            val chains = if (chainsArr != null) {
+                List(chainsArr.length()) { idx -> chainsArr.optString(idx) }.filter { it.isNotBlank() }
+            } else emptyList()
+            return ActiveConnection(
+                id = o.optString("id"), host = meta.optString("host"),
+                destinationIp = meta.optString("destinationIP"),
+                destinationPort = meta.optString("destinationPort"),
+                network = meta.optString("network").lowercase(Locale.US).ifBlank { "tcp" },
+                rule = o.optString("rule"), rulePayload = o.optString("rulePayload"),
+                chains = chains, upload = o.optLong("upload", 0L),
+                download = o.optLong("download", 0L), startTime = o.optString("start"),
+                process = process, packageName = safePackage(rawPackage, process), uid = uid
+            )
+        }
+    }
 }
 
 data class ConnectionsUiState(
@@ -77,6 +120,41 @@ data class ConnectionsUiState(
     val uploadTotal: Long = 0L,
     val downloadTotal: Long = 0L
 )
+
+data class ConnectionsFilterUiState(
+    val packageName: String = "",
+    val expandedId: String = "",
+    val actionInFlight: Boolean = false
+)
+
+enum class RuleOrigin { SUBSCRIPTION, CUSTOM, APPLICATION }
+enum class CustomRulePosition { TOP, BOTTOM }
+
+data class EffectiveRule(
+    val type: String,
+    val payload: String,
+    val proxy: String,
+    val origin: RuleOrigin = RuleOrigin.SUBSCRIPTION,
+    val sourceName: String = "",
+    val position: CustomRulePosition? = null,
+    val valid: Boolean = true,
+    val validationMessage: String = ""
+) {
+    val text: String get() = listOf(type, payload, proxy).filter { it.isNotBlank() }.joinToString(",")
+    val searchable: String get() = "$text $sourceName"
+}
+
+data class RulesUiState(
+    val loading: Boolean = false,
+    val rules: List<EffectiveRule> = emptyList(),
+    val query: String = "",
+    val validationMessage: String = "",
+    val persistenceAvailable: Boolean = true
+) {
+    val filteredRules: List<EffectiveRule>
+        get() = if (query.isBlank()) rules else rules.filter { it.searchable.contains(query, true) }
+    val customCount: Int get() = rules.count { it.origin == RuleOrigin.CUSTOM || it.origin == RuleOrigin.APPLICATION }
+}
 
 data class OutboundIpState(
     val loading: Boolean = false,
@@ -98,6 +176,7 @@ data class UpdateUiState(
     val appUpdateError: String = "",
     val coreUpdateVersion: String = "",
     val coreUpdateUrl: String = "",
+    val coreUpdateSize: Long = 0L,
     val updatingCore: Boolean = false,
     val coreUpdateProgress: Int = 0
 )
@@ -177,30 +256,12 @@ internal fun parseConnectionsSnapshot(json: JSONObject, fallbackMemoryBytes: Lon
         for (i in 0 until arr.length()) {
             val o = arr.optJSONObject(i) ?: continue
             val meta = o.optJSONObject("metadata")
-            val net = meta?.optString("network").orEmpty().lowercase(Locale.US)
-            when (net) {
+            val conn = runCatching { ActiveConnection.fromJson(o) }.getOrNull() ?: continue
+            when (conn.network) {
                 "tcp" -> tcp++
                 "udp" -> udp++
             }
-            val chainsArr = o.optJSONArray("chains")
-            val chains = if (chainsArr != null) {
-                List(chainsArr.length()) { idx -> chainsArr.optString(idx) }.filter { it.isNotBlank() }
-            } else {
-                emptyList()
-            }
-            list += ActiveConnection(
-                id = o.optString("id"),
-                host = meta?.optString("host").orEmpty(),
-                destinationIp = meta?.optString("destinationIP").orEmpty(),
-                destinationPort = meta?.optString("destinationPort").orEmpty(),
-                network = net.ifBlank { "tcp" },
-                rule = o.optString("rule"),
-                rulePayload = o.optString("rulePayload"),
-                chains = chains,
-                upload = o.optLong("upload", 0L),
-                download = o.optLong("download", 0L),
-                startTime = o.optString("start")
-            )
+            list += conn
         }
     }
     val mem = json.optLong("memory", 0L).let { if (it > 0L) it else fallbackMemoryBytes }
