@@ -73,6 +73,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.mihomo.tproxy.BuildConfig
 import com.mihomo.tproxy.HandoffNotifier
 import com.mihomo.tproxy.core.WifiPolicy
+import com.mihomo.tproxy.core.AutomationGate
 import com.mihomo.tproxy.vm.SettingsViewModel
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -96,6 +97,7 @@ fun SettingsScreen(
     var showIpv6Warning by remember { mutableStateOf(false) }
     var showTlsWarning by remember { mutableStateOf(false) }
     val ctx = LocalContext.current
+    var allowExternalControl by remember { mutableStateOf(AutomationGate.isEnabled(ctx)) }
     var currentSsid by remember { mutableStateOf<String?>(null) }
     var ssidReadAttempted by remember { mutableStateOf(false) }
     val wifiPermLauncher = rememberLauncherForActivityResult(
@@ -325,6 +327,25 @@ fun SettingsScreen(
                     }
                 }
             }
+            ExpressiveListItem(
+                title = "允许外部控制",
+                subtitle = if (allowExternalControl) {
+                    "Tasker / 快捷指令可通过广播与 tunclash:// 深链启停代理"
+                } else {
+                    "已关闭 · 第三方应用无法操作代理"
+                },
+                leadingIcon = Icons.Rounded.Terminal,
+                position = ExpressiveItemPosition.MIDDLE,
+                trailing = {
+                    ExpressiveSwitch(
+                        checked = allowExternalControl,
+                        onCheckedChange = {
+                            allowExternalControl = it
+                            vm.setAllowExternalControl(it)
+                        }
+                    )
+                }
+            )
             if (s.adBlock) {
                 val total = s.adSources.filter { it.count > 0 }.sumOf { it.count }
                 val last = s.adSources.maxOfOrNull { it.updatedAt } ?: 0L

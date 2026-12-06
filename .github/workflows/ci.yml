@@ -36,6 +36,9 @@ jobs:
           fi
           echo "version $GV"
 
+      - name: Docs freshness
+        run: bash scripts/check-docs.sh
+
       - name: Dependencies (mihomo + geo)
         run: bash scripts/fetch-deps.sh
 

@@ -67,6 +67,8 @@ class CoreRepository(
     val core: CoreManager = CoreManager(app),
     val api: MihomoApi = MihomoApi(settingsRepo.secret)
 ) {
+    val appContext: android.content.Context get() = app
+
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     val bundledCoreVersion: String get() = core.bundledVersion()
@@ -136,6 +138,18 @@ class CoreRepository(
 
     @Volatile
     private var isForeground = false
+
+    /** True while we stop the core on purpose, so a planned stop is not reported as a crash. */
+    @Volatile
+    private var expectingStop = false
+
+    /**
+     * A manual mode choice wins over the Wi-Fi policy until the network changes or the
+     * policy itself is edited. Without this, picking "global" on a blacklisted Wi-Fi
+     * would be silently reverted on the next policy application.
+     */
+    @Volatile
+    private var manualModeOverride = false
 
     @Volatile
     private var lastTrafficPersistMs = 0L
@@ -224,6 +238,9 @@ class CoreRepository(
         val root = RootShell.hasRoot()
         _coreState.update { it.copy(rootOk = root, ready = true) }
         if (!root) return
+        // A previous run may have died mid-flight (crash, update, force-stop), leaving
+        // policy rules behind while nothing is listening: clean up before starting.
+        if (!core.status()) core.cleanupStaleRouting()
         if (!ensureInstalled()) return
         core.syncNotifyFlag(settingsRepo.settings.value.notifyNetworkSwitch)
         refreshStatus()
@@ -295,7 +312,45 @@ class CoreRepository(
         _coreState.update { it.copy(lastNetworkEvent = "") }
     }
 
+    /** Bounded rebind retry; an empty binding is still better than a dead interface. */
+    private suspend fun recoverUplink(interfaceName: String): Boolean {
+        for (attempt in 0 until 3) {
+            if (attempt > 0) delay(400L * attempt)
+            if (api.setInterfaceName(interfaceName)) {
+                api.closeAllConnections()
+                api.flushDnsCache()
+                return true
+            }
+        }
+        return api.setInterfaceName("")
+    }
+
+    /**
+     * Last resort when the proxy cannot be recovered after a network change: stop it so
+     * policy routing is removed and the phone falls back to normal direct networking.
+     */
+    private fun stopProxyForSafety() {
+        expectingStop = true
+        try {
+            core.stop()
+        } finally {
+            expectingStop = false
+        }
+        core.cleanupStaleRouting()
+        _trafficState.update { it.copy(upSpeed = 0L, downSpeed = 0L) }
+        _proxiesState.value = ProxiesUiState()
+        _connectionsState.value = ConnectionsUiState()
+        _coreState.update {
+            it.copy(coreRunning = false, paused = false, startedAt = 0L, lastNetworkEvent = "")
+        }
+        val msg = "网络切换后代理无法恢复 · 已停止代理并恢复直连"
+        emitMessage(msg)
+        HandoffNotifier.show(app, msg)
+    }
+
     private suspend fun handleNetworkSwitch(snapshot: com.mihomo.tproxy.core.NetworkSnapshot) {
+        // A new network is a fresh context: let the Wi-Fi policy take over again.
+        manualModeOverride = false
         val transportLabel = snapshot.transportLabel
         val interfaceName = snapshot.interfaceName
         if (!_coreState.value.coreRunning && api.version() == null) return
@@ -305,9 +360,20 @@ class CoreRepository(
         refreshConnections()
         // If root-side ctl.sh netwatch already rebound & notified while frozen, avoid duplicates.
         if (res.alreadyHandled) return
+        // A failed rebind means every outbound dial still points at the dead interface:
+        // the proxy looks "running" while nothing can connect. Retry, then fall back to
+        // the system route, and only then stop the proxy so the phone keeps working.
+        var rebound = res.reboundInterface
+        if (!rebound && NetworkRecovery.isPhysicalUplink(interfaceName)) {
+            rebound = recoverUplink(interfaceName)
+            if (!rebound) {
+                stopProxyForSafety()
+                return
+            }
+        }
         val msg = when {
             res.probedGroups > 0 -> formatNetworkSwitchBanner(transportLabel, res.elapsedMs) + " · 已恢复"
-            !res.reboundInterface && NetworkRecovery.isPhysicalUplink(interfaceName) -> "已切换至$transportLabel · 出口重绑失败"
+            !rebound && NetworkRecovery.isPhysicalUplink(interfaceName) -> "已切换至$transportLabel · 出口重绑失败"
             else -> "已切换至$transportLabel · 出口已重绑"
         }
         if (isForeground) {
@@ -342,6 +408,13 @@ class CoreRepository(
             settingsRepo.setPaused(paused)
         }
         val wasRunning = _coreState.value.coreRunning
+        if (wasRunning && !running && !expectingStop) {
+            // The TUN device disappears with the process, but its policy rules do not.
+            // Left alone they blackhole every packet, so restore direct networking.
+            core.cleanupStaleRouting()
+            emitMessage("内核异常退出，已恢复直连")
+            HandoffNotifier.show(app, "内核异常退出 · 已恢复直连，可重新开启代理")
+        }
         val startedAt = when {
             !running -> 0L
             _coreState.value.startedAt > 0L -> _coreState.value.startedAt
@@ -424,6 +497,8 @@ class CoreRepository(
             emitMessage("写入配置失败")
             return false
         }
+        // WebUI / module scripts read this file for controller auth.
+        core.pushSecret(settingsRepo.secret)
         return true
     }
 
@@ -439,12 +514,13 @@ class CoreRepository(
     }
 
     private fun desiredMode(): String {
+        if (manualModeOverride) return settingsRepo.settings.value.mode
         val override = networkMonitor.currentSnapshot()?.let(::policyOverride)
         return override ?: settingsRepo.settings.value.mode
     }
 
     private fun applyNetworkPolicy(snapshot: com.mihomo.tproxy.core.NetworkSnapshot) {
-        if (settingsRepo.paused.value) return
+        if (settingsRepo.paused.value || manualModeOverride) return
         // null means no policy override (including an unreadable SSID): restore the
         // user's saved default rather than keeping the previous network's override.
         val mode = policyOverride(snapshot) ?: settingsRepo.settings.value.mode
@@ -471,6 +547,9 @@ class CoreRepository(
             }
             if (!ok) {
                 emitMessage("内核未响应，请查看日志")
+                // It may have created the TUN and rules before failing to answer; stop
+                // so the device keeps working on direct networking.
+                core.stop()
                 return false
             }
             settingsRepo.setPaused(false)
@@ -500,7 +579,10 @@ class CoreRepository(
                 if (!running) {
                     startEngine()
                 } else if (settingsRepo.paused.value) {
-                    if (api.setMode(desiredMode())) settingsRepo.setPaused(false)
+                    if (api.setMode(desiredMode())) {
+                        settingsRepo.setPaused(false)
+                        core.clearPauseFlag()
+                    }
                 }
                 refreshStatus(light = true)
             } finally {
@@ -517,6 +599,7 @@ class CoreRepository(
                 val running = api.version() != null || core.status()
                 if (running && !settingsRepo.paused.value && api.setMode("direct")) {
                     settingsRepo.setPaused(true)
+                    core.setPauseFlag(settingsRepo.settings.value.mode)
                 }
                 refreshStatus(light = true)
             } finally {
@@ -541,6 +624,8 @@ class CoreRepository(
                     val ok = api.setMode(target)
                     if (ok) {
                         settingsRepo.setPaused(!paused)
+                        if (paused) core.clearPauseFlag()
+                        else core.setPauseFlag(settingsRepo.settings.value.mode)
                     }
                     emitMessage(if (paused) "代理已恢复" else "代理已暂停（内核仍在运行）")
                 }
@@ -553,8 +638,10 @@ class CoreRepository(
 
     fun stopCore(onComplete: () -> Unit = {}) {
         scope.launch {
+            expectingStop = true
             try {
                 settingsRepo.setPaused(false)
+                core.clearPauseFlag()
                 persistTrafficNow()
                 core.stop()
                 _trafficState.update { it.copy(upSpeed = 0L, downSpeed = 0L) }
@@ -574,6 +661,7 @@ class CoreRepository(
                 }
                 emitMessage("内核已停止")
             } finally {
+                expectingStop = false
                 onComplete()
             }
         }
@@ -591,6 +679,7 @@ class CoreRepository(
     fun setMode(mode: String, onComplete: () -> Unit = {}) {
         scope.launch {
             try {
+                manualModeOverride = true
                 settingsRepo.setPaused(false)
                 val next = settingsRepo.settings.value.copy(mode = mode)
                 settingsRepo.updateSettings(next)
@@ -618,6 +707,13 @@ class CoreRepository(
         scope.launch {
             var saved = false
             try {
+                val prevSettings = settingsRepo.settings.value
+                if (prevSettings.wifiPolicyEnabled != s.wifiPolicyEnabled ||
+                    prevSettings.wifiPolicyMode != s.wifiPolicyMode ||
+                    prevSettings.wifiBlacklist != s.wifiBlacklist ||
+                    prevSettings.wifiWhitelist != s.wifiWhitelist ||
+                    prevSettings.proxyOnNonWifi != s.proxyOnNonWifi
+                ) manualModeOverride = false
                 val running = api.version() != null || core.status()
                 val previous = if (running) core.readConfig() else ""
                 // Without an installed core there is nothing to validate against; settings
@@ -686,7 +782,8 @@ class CoreRepository(
                 val reloaded = api.reloadConfig(CoreManager.CONFIG)
                 delay(600)
                 if (!reloaded) {
-                    core.stop()
+                    expectingStop = true
+                    try { core.stop() } finally { expectingStop = false }
                     delay(400)
                     if (!startEngine()) {
                         emitMessage("切换失败：内核重启失败")
@@ -1225,7 +1322,9 @@ class CoreRepository(
                     emitMessage("安装失败（写入内核失败）")
                     return@launch
                 }
-                if (!stopEngineAndWait()) {
+                expectingStop = true
+                val stopped = try { stopEngineAndWait() } finally { expectingStop = false }
+                if (!stopped) {
                     core.restoreBackup()
                     emitMessage("旧内核未能停止，已恢复原内核；本次更新未生效")
                     return@launch

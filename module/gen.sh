@@ -10,6 +10,16 @@ TMP=$DATA/.config.tmp
 
 mkdir -p $DATA
 
+# The App writes a managed config (分流规则/自定义规则/Wi-Fi 策略). Regenerating here
+# would silently drop them, so keep a copy and let the WebUI show a notice.
+if [ -f "$CFG" ] && grep -q '^# managed-by: tunclash-app' "$CFG" 2>/dev/null; then
+  cp -f "$CFG" "$CFG.app.bak" 2>/dev/null
+  mkdir -p $DIR/run 2>/dev/null
+  touch $DIR/run/app-managed 2>/dev/null
+else
+  rm -f $DIR/run/app-managed 2>/dev/null
+fi
+
 SECRET=$(cat $SECRETFILE 2>/dev/null)
 if [ -z "$SECRET" ]; then
   SECRET=$(cat /proc/sys/kernel/random/uuid | tr -d '-' | head -c 16)

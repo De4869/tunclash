@@ -4,6 +4,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import com.mihomo.tproxy.AppContainer
+import com.mihomo.tproxy.core.AutomationGate
 import com.mihomo.tproxy.data.CoreRepository
 import com.mihomo.tproxy.data.ProfileRepository
 import com.mihomo.tproxy.data.SettingsRepository
@@ -217,6 +218,14 @@ class SettingsViewModel(
 
     fun applySettings(s: ProxySettings) = coreRepo.applySettings(s)
     fun setBootStart(enabled: Boolean) = coreRepo.setBootStart(enabled)
+
+    fun setAllowExternalControl(enabled: Boolean) {
+        AutomationGate.setEnabled(coreRepo.appContext, enabled)
+        coreRepo.emitMessage(
+            if (enabled) "已允许外部控制：Tasker 等工具可通过广播/深链操作代理"
+            else "已关闭外部控制：第三方应用无法再操作代理"
+        )
+    }
     fun setNotifyNetworkSwitch(enabled: Boolean) = coreRepo.setNotifyNetworkSwitch(enabled)
     fun checkCoreUpdate() = coreRepo.checkCoreUpdate()
     fun updateCore() = coreRepo.updateCore()

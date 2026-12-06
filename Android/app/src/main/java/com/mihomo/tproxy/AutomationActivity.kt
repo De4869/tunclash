@@ -6,6 +6,7 @@ import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
+import com.mihomo.tproxy.core.AutomationGate
 import java.net.URI
 import java.net.URLDecoder
 
@@ -106,7 +107,9 @@ class AutomationActivity : Activity() {
             when (val request = AutomationContract.fromDeepLink(intent.data)) {
                 // Keep this activity alive until the command finishes: finishing first
                 // can let the system reclaim a cold-started process mid-start.
-                is AutomationRequest.Command -> execute(request) { finish() }
+                is AutomationRequest.Command -> if (AutomationGate.isEnabled(this)) {
+                    execute(request) { finish() }
+                } else finish()
                 is AutomationRequest.InstallConfig -> {
                     startActivity(
                         Intent(this, MainActivity::class.java)
@@ -135,6 +138,9 @@ class AutomationActivity : Activity() {
 /** External automation receivers must use an explicit broadcast targeting this package. */
 class AutomationReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
+        // Off by default: an exported receiver without this gate would let any installed
+        // app start/stop the proxy or change its mode.
+        if (!AutomationGate.isEnabled(context)) return
         val request = AutomationContract.fromBroadcast(intent) ?: return
         val pendingResult = goAsync()
         val complete = { pendingResult.finish() }

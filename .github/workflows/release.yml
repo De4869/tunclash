@@ -48,6 +48,9 @@ jobs:
             exit 1
           fi
 
+      - name: Docs freshness
+        run: bash scripts/check-docs.sh
+
       - name: Decode release keystore
         env:
           KEYSTORE_B64: ${{ secrets.TUNCLASH_KEYSTORE_BASE64 }}

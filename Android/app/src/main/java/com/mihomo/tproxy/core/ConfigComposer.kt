@@ -100,6 +100,8 @@ object ConfigComposer {
     private fun header(s: ProxySettings): String {
         val dns = dnsServers(s)
         val b = StringBuilder()
+        // Marker read by module/gen.sh: the WebUI must not silently drop App rules.
+        b.append("# managed-by: tunclash-app\n")
         b.append("mixed-port: 7890\n")
         b.append("allow-lan: false\n")
         b.append("bind-address: 127.0.0.1\n")

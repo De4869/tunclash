@@ -31,7 +31,7 @@
 | **不重启开关** | 大按钮暂停/恢复代理只改 mihomo 运行模式（`PATCH /configs`），内核不退出、连接不断 |
 | **热重载** | 换订阅、改 DNS、改分流、改分应用名单 → 写配置后 `PUT /configs` 热加载，同样不重启进程 |
 | **场景策略** | 按 Wi-Fi 名称（SSID）自动切换：黑名单命中走直连、白名单命中走代理；非 Wi-Fi 可选全局代理或直连，未知网络保持默认模式 |
-| **自动化** | `tunclash://start/stop/pause/resume/switch?mode=` 深链，以及 `am broadcast -a com.mihomo.tproxy.action.AUTOMATION` 广播，方便 Tasker / MacroDroid 等工具联动 |
+| **自动化** | 需在设置里开启「允许外部控制」后，可用 `tunclash://start/stop/pause/resume/switch?mode=` 深链与 `am broadcast -a com.mihomo.tproxy.action.AUTOMATION` 广播，方便 Tasker / MacroDroid 等工具联动（默认关闭，防止第三方应用操控代理） |
 | **连接管理** | 实时连接按应用/UID/进程筛选，可一键把应用加入代理名单、把域名加进自定义规则 |
 | **规则中心** | 查看内核当前生效规则、来源与匹配顺序，自定义规则可置顶/置底/删除，改完先校验再热重载 |
 | **分流规则** | 内置智能分流（GEOSITE/GEOIP 国内直连）、全局代理、全局直连；广告拦截开关；可视化分应用黑白名单 |
@@ -119,7 +119,8 @@ App 仍然是控制面板；两者共用同一套运行时目录。
 - **设置 → 广告拦截**：加入 `GEOSITE,category-ads-all,REJECT` 规则。
 - **首页 → 检测**：一键测 10 个常用平台（走当前节点，超时 6 秒），结果直接显示每个平台是否可用和延迟。
 - **设置 → 开机自启**：写入 `/data/adb/service.d/99-mihomo-tproxy.sh`，等默认路由就绪后再拉起内核，失败会自动重试。
-- **设置 → 场景策略**：按 Wi-Fi 名称自动切换模式；读 SSID 需要定位权限，未授权时按「未知网络」处理，不会误套策略。
+- **设置 → 场景策略**：按 Wi-Fi 名称自动切换模式；读 SSID 需要定位权限，未授权时按「未知网络」处理，不会误套策略。手动点首页模式条会临时优先，切到新网络或修改策略后恢复自动。
+- **设置 → 允许外部控制**：默认关闭；开启后 Tasker 等工具才能通过广播/深链操作代理。
 - **连接页**：可按应用筛选连接；展开某条连接后可「应用走代理」或「域名加规则」。
 - **规则中心**：连接页右上角进入，查看最终规则与来源，管理自定义规则的顺序。
 
@@ -179,7 +180,7 @@ cd Android && ./gradlew assembleDebug
 在。内核是 root 进程，App 被杀不影响；重新打开 App 会通过 API 读到运行状态。
 
 **Q：怎么彻底卸载？**
-App 内「设置 → 停止内核」，然后 `adb shell su -c "rm -rf /data/adb/mihomo_tproxy /data/adb/service.d/99-tunclash.sh"`，再卸载 App。
+App 内「设置 → 停止内核」，然后 `adb shell su -c "rm -rf /data/adb/mihomo_tproxy /data/adb/service.d/99-mihomo-tproxy.sh"`，再卸载 App。
 
 ## 8. 已知限制
 

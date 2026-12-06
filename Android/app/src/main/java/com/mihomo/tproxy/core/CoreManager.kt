@@ -276,6 +276,33 @@ class CoreManager(private val ctx: Context) {
         return ok
     }
 
+    /** Keeps $DIR/secret equal to the controller secret written into config.yaml. */
+    fun pushSecret(secret: String): Boolean {
+        if (secret.isBlank()) return false
+        return pushBytes(DIR + "/secret", secret.toByteArray(), 0b110000000)
+    }
+
+    /** WebUI and module scripts share this flag, so both show the same pause state. */
+    fun setPauseFlag(previousMode: String): Boolean =
+        RootShell.exec(
+            "mkdir -p $DIR/run && printf '%s' '" + previousMode + "' > $DIR/run/paused",
+            8
+        ).ok
+
+    fun clearPauseFlag() {
+        RootShell.exec("rm -f $DIR/run/paused", 8)
+    }
+
+    /**
+     * Restores direct networking when no core is running but policy routing/TUN state
+     * from a previous run is still installed. A crashed core leaves rules that drop
+     * every packet, which looks exactly like "the phone has no network".
+     */
+    fun cleanupStaleRouting(): Boolean {
+        if (status()) return false
+        return RootShell.exec("sh $CTL cleanup", 15).ok
+    }
+
     fun uninstallCore() {
         RootShell.exec("sh $CTL stop 2>/dev/null; rm -rf $DIR; rm -f $BOOT_SCRIPT")
     }
