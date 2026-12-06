@@ -43,6 +43,10 @@ jobs:
         run: bash scripts/fetch-deps.sh
 
       - name: Unit tests
+        env:
+          # Robolectric renders the Compose previews to PNG; the artifact below keeps
+          # README image material fresh even though device screenshots stay manual.
+          TUNCLASH_DUMP_PREVIEWS: ${{ runner.temp }}/ui-previews
         run: cd Android && ./gradlew testDebugUnitTest --no-daemon --console=plain
 
       - name: Assemble debug
@@ -52,6 +56,12 @@ jobs:
       # is caught on PRs instead of on the tag that publishes the app
       - name: Assemble release (unsigned)
         run: cd Android && ./gradlew assembleRelease --no-daemon --console=plain
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ui-previews
+          path: ${{ runner.temp }}/ui-previews
+          if-no-files-found: warn
 
       - uses: actions/upload-artifact@v4
         with:
