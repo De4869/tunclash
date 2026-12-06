@@ -104,27 +104,32 @@ class AutomationActivity : Activity() {
         super.onCreate(savedInstanceState)
         if (intent?.action == Intent.ACTION_VIEW) {
             when (val request = AutomationContract.fromDeepLink(intent.data)) {
-                is AutomationRequest.Command -> execute(request)
-                is AutomationRequest.InstallConfig -> startActivity(
-                    Intent(this, MainActivity::class.java)
-                        .putExtra(AutomationContract.EXTRA_PENDING_PROFILE_URL, request.url)
-                        .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP)
-                )
-                null -> Unit
+                // Keep this activity alive until the command finishes: finishing first
+                // can let the system reclaim a cold-started process mid-start.
+                is AutomationRequest.Command -> execute(request) { finish() }
+                is AutomationRequest.InstallConfig -> {
+                    startActivity(
+                        Intent(this, MainActivity::class.java)
+                            .putExtra(AutomationContract.EXTRA_PENDING_PROFILE_URL, request.url)
+                            .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP)
+                    )
+                    finish()
+                }
+                null -> finish()
             }
-        }
-        finish()
+        } else finish()
     }
 
-    private fun execute(request: AutomationRequest.Command) = appContainer.coreRepo.run {
-        when (request.action) {
-            AutomationAction.START -> startProxy()
-            AutomationAction.STOP -> stopCore()
-            AutomationAction.PAUSE -> pauseProxy()
-            AutomationAction.RESUME -> resumeProxy()
-            AutomationAction.SET_MODE -> setMode(requireNotNull(request.mode))
+    private fun execute(request: AutomationRequest.Command, onDone: () -> Unit) =
+        appContainer.coreRepo.run {
+            when (request.action) {
+                AutomationAction.START -> startProxy(onDone)
+                AutomationAction.STOP -> stopCore(onDone)
+                AutomationAction.PAUSE -> pauseProxy(onDone)
+                AutomationAction.RESUME -> resumeProxy(onDone)
+                AutomationAction.SET_MODE -> setMode(requireNotNull(request.mode), onDone)
+            }
         }
-    }
 }
 
 /** External automation receivers must use an explicit broadcast targeting this package. */
