@@ -427,11 +427,19 @@ class CoreRepository(
         return true
     }
 
+    /**
+     * Policy override for a snapshot, or null when it must not override anything.
+     * An unknown transport is not evidence of cellular, so it keeps the saved mode.
+     */
+    private fun policyOverride(snapshot: com.mihomo.tproxy.core.NetworkSnapshot): String? {
+        if (snapshot.transportLabel == "网络") return null
+        return WifiPolicy.resolve(
+            snapshot.transportLabel == "Wi-Fi", snapshot.ssid, settingsRepo.settings.value
+        )
+    }
+
     private fun desiredMode(): String {
-        val snapshot = networkMonitor.currentSnapshot()
-        val override = snapshot?.let {
-            WifiPolicy.resolve(it.transportLabel == "Wi-Fi", it.ssid, settingsRepo.settings.value)
-        }
+        val override = networkMonitor.currentSnapshot()?.let(::policyOverride)
         return override ?: settingsRepo.settings.value.mode
     }
 
@@ -439,9 +447,7 @@ class CoreRepository(
         if (settingsRepo.paused.value) return
         // null means no policy override (including an unreadable SSID): restore the
         // user's saved default rather than keeping the previous network's override.
-        val mode = WifiPolicy.resolve(
-            snapshot.transportLabel == "Wi-Fi", snapshot.ssid, settingsRepo.settings.value
-        ) ?: settingsRepo.settings.value.mode
+        val mode = policyOverride(snapshot) ?: settingsRepo.settings.value.mode
         if (api.setMode(mode)) _coreState.update { it.copy(mode = mode, paused = false) }
     }
 
