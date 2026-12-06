@@ -233,6 +233,19 @@ netwatch_loop() {
       fi
     fi
   done
+  # The core exited while we were watching (crash / OOM / force-stop). Its TUN
+  # device is already gone, but the policy rules would keep blackholing every
+  # packet, so restore direct networking immediately instead of leaving the
+  # whole device offline until the user notices.
+  cleanup_ipv6
+  cleanup_rules
+  echo "level=warning msg=\"[netwatch] core exited unexpectedly; restored direct networking\"" >> "$LOGF"
+  if pm path com.mihomo.tproxy >/dev/null 2>&1; then
+    am broadcast --user 0 -n com.mihomo.tproxy/.HandoffNotifyReceiver -f 0x01000000 \
+      --es message "内核已退出 · 已恢复直连，请重新开启代理" >/dev/null 2>&1
+  elif command -v cmd >/dev/null 2>&1; then
+    cmd notification post -t "TunClash" tunclash_net "内核已退出 · 已恢复直连" >/dev/null 2>&1
+  fi
   rm -f "$WATCH_PIDF"
 }
 

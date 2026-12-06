@@ -97,6 +97,7 @@ import com.mihomo.tproxy.ui.DiagnosticsScreen
 import com.mihomo.tproxy.ui.ExpressiveLoadingIndicator
 import com.mihomo.tproxy.ui.HomeScreen
 import com.mihomo.tproxy.ui.LogsScreen
+import com.mihomo.tproxy.ui.RulesScreen
 import com.mihomo.tproxy.ui.NodesScreen
 import com.mihomo.tproxy.ui.SettingsScreen
 import com.mihomo.tproxy.ui.SubsScreen
@@ -107,6 +108,7 @@ import com.mihomo.tproxy.vm.AppViewModelFactory
 import com.mihomo.tproxy.vm.ConnectionsViewModel
 import com.mihomo.tproxy.vm.HomeViewModel
 import com.mihomo.tproxy.vm.LogsViewModel
+import com.mihomo.tproxy.vm.RulesViewModel
 import com.mihomo.tproxy.vm.NodesViewModel
 import com.mihomo.tproxy.vm.SettingsViewModel
 import com.mihomo.tproxy.vm.SubsViewModel
@@ -122,11 +124,20 @@ object Routes {
     const val TEST = "test"
     const val CONNECTIONS = "connections"
     const val DIAGNOSTICS = "diagnostics"
+    const val RULES = "rules"
 
     val topLevel = listOf(HOME, NODES, SUBS, SETTINGS)
 }
 
 class MainActivity : ComponentActivity() {
+    private val pendingProfileUrl = mutableStateOf("")
+
+    override fun onNewIntent(intent: android.content.Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        pendingProfileUrl.value = intent.getStringExtra(AutomationContract.EXTRA_PENDING_PROFILE_URL).orEmpty()
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge(
             statusBarStyle = SystemBarStyle.auto(android.graphics.Color.TRANSPARENT, android.graphics.Color.TRANSPARENT),
@@ -134,14 +145,25 @@ class MainActivity : ComponentActivity() {
         )
         super.onCreate(savedInstanceState)
         val factory = AppViewModelFactory(appContainer)
+        pendingProfileUrl.value = intent?.getStringExtra(AutomationContract.EXTRA_PENDING_PROFILE_URL).orEmpty()
         setContent {
-            AppRoot(factory, intent?.getStringExtra("screen") ?: "")
+            AppRoot(
+                factory = factory,
+                initialScreen = intent?.getStringExtra("screen") ?: "",
+                pendingProfileUrl = pendingProfileUrl,
+                onPendingProfileConsumed = { pendingProfileUrl.value = "" }
+            )
         }
     }
 }
 
 @Composable
-fun AppRoot(factory: AppViewModelFactory, initialScreen: String = "") {
+fun AppRoot(
+    factory: AppViewModelFactory,
+    initialScreen: String = "",
+    pendingProfileUrl: androidx.compose.runtime.State<String> = mutableStateOf(""),
+    onPendingProfileConsumed: () -> Unit = {}
+) {
     val homeVm: HomeViewModel = viewModel(factory = factory)
     val nodesVm: NodesViewModel = viewModel(factory = factory)
     val subsVm: SubsViewModel = viewModel(factory = factory)
@@ -149,6 +171,7 @@ fun AppRoot(factory: AppViewModelFactory, initialScreen: String = "") {
     val logsVm: LogsViewModel = viewModel(factory = factory)
     val testVm: TestViewModel = viewModel(factory = factory)
     val connectionsVm: ConnectionsViewModel = viewModel(factory = factory)
+    val rulesVm: RulesViewModel = viewModel(factory = factory)
 
     val coreState by homeVm.coreState.collectAsStateWithLifecycle()
     val settings by homeVm.settings.collectAsStateWithLifecycle()
@@ -182,6 +205,9 @@ fun AppRoot(factory: AppViewModelFactory, initialScreen: String = "") {
         val currentRoute = backStack?.destination?.route ?: Routes.HOME
 
         var showAdd by remember { mutableStateOf(false) }
+    LaunchedEffect(pendingProfileUrl.value) {
+        if (pendingProfileUrl.value.isNotBlank()) showAdd = true
+    }
         var firstRunHandled by rememberSaveable { mutableStateOf(false) }
         var notifPrompted by rememberSaveable { mutableStateOf(false) }
         val snackbar = remember { SnackbarHostState() }
@@ -223,6 +249,7 @@ fun AppRoot(factory: AppViewModelFactory, initialScreen: String = "") {
                 "apps" -> navController.navigate(Routes.APPS)
                 "connections" -> navController.navigate(Routes.CONNECTIONS)
                 "diagnostics" -> navController.navigate(Routes.DIAGNOSTICS)
+                "rules" -> navController.navigate(Routes.RULES)
             }
         }
 
@@ -338,7 +365,7 @@ fun AppRoot(factory: AppViewModelFactory, initialScreen: String = "") {
                                 popEnterTransition = { slideInHorizontally(subEnterSpring) { -(it * 0.12f).toInt() } + fadeIn(tween(220)) },
                                 popExitTransition = { slideOutHorizontally(subEnterSpring) { (it * 0.25f).toInt() } + fadeOut(tween(180)) }
                             ) {
-                                ConnectionsScreen(vm = connectionsVm, onBack = { navController.popBackStack() })
+                                ConnectionsScreen(vm = connectionsVm, onBack = { navController.popBackStack() }, onOpenRules = { navController.navigate(Routes.RULES) })
                             }
                             composable(
                                 route = Routes.LOGS,
@@ -357,6 +384,9 @@ fun AppRoot(factory: AppViewModelFactory, initialScreen: String = "") {
                                 popExitTransition = { slideOutHorizontally(subEnterSpring) { (it * 0.25f).toInt() } + fadeOut(tween(180)) }
                             ) {
                                 AppsScreen(vm = settingsVm, onBack = { navController.popBackStack() })
+                            }
+                            composable(route = Routes.RULES) {
+                                RulesScreen(vm = rulesVm, onBack = { navController.popBackStack() })
                             }
                             composable(
                                 route = Routes.DIAGNOSTICS,
@@ -407,7 +437,14 @@ fun AppRoot(factory: AppViewModelFactory, initialScreen: String = "") {
                 }
 
                 if (showAdd) {
-                    AddProfileDialog(subsVm) { showAdd = false }
+                    AddProfileDialog(
+                        vm = subsVm,
+                        initialText = pendingProfileUrl.value,
+                        onDismiss = {
+                            showAdd = false
+                            onPendingProfileConsumed()
+                        }
+                    )
                 }
             }
         }

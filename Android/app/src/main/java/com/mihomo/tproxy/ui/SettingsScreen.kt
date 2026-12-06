@@ -1,6 +1,8 @@
 package com.mihomo.tproxy.ui
 
 import android.Manifest
+import android.content.pm.PackageManager
+import android.net.wifi.WifiManager
 import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -42,10 +44,12 @@ import androidx.compose.material.icons.rounded.Terminal
 import androidx.compose.material.icons.rounded.Troubleshoot
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.Update
+import androidx.compose.material.icons.rounded.Wifi
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
@@ -64,9 +68,12 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.unit.dp
+import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.mihomo.tproxy.BuildConfig
 import com.mihomo.tproxy.HandoffNotifier
+import com.mihomo.tproxy.core.WifiPolicy
+import com.mihomo.tproxy.core.AutomationGate
 import com.mihomo.tproxy.vm.SettingsViewModel
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -90,6 +97,15 @@ fun SettingsScreen(
     var showIpv6Warning by remember { mutableStateOf(false) }
     var showTlsWarning by remember { mutableStateOf(false) }
     val ctx = LocalContext.current
+    var allowExternalControl by remember { mutableStateOf(AutomationGate.isEnabled(ctx)) }
+    var currentSsid by remember { mutableStateOf<String?>(null) }
+    var ssidReadAttempted by remember { mutableStateOf(false) }
+    val wifiPermLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) {
+        ssidReadAttempted = false
+        currentSsid = readCurrentSsid(ctx).also { ssidReadAttempted = true }
+    }
     var hasNotifPerm by remember { mutableStateOf(HandoffNotifier.hasPermission(ctx)) }
     val notifPermLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission()
@@ -103,6 +119,13 @@ fun SettingsScreen(
 
     LaunchedEffect(update.appUpdateVersion) {
         if (update.appUpdateVersion.isNotBlank()) showAppUpdate = true
+    }
+
+    LaunchedEffect(s.wifiPolicyEnabled) {
+        if (s.wifiPolicyEnabled && !ssidReadAttempted) {
+            currentSsid = readCurrentSsid(ctx)
+            ssidReadAttempted = true
+        }
     }
 
     Column(
@@ -218,6 +241,108 @@ fun SettingsScreen(
                     ExpressiveSwitch(
                         checked = s.adBlock,
                         onCheckedChange = { vm.applySettings(s.copy(adBlock = it)) }
+                    )
+                }
+            )
+            ExpressiveListItem(
+                title = "Wi-Fi 自动策略",
+                subtitle = if (s.wifiPolicyEnabled) {
+                    (if (s.wifiPolicyMode == WifiPolicy.WHITELIST) "白名单" else "黑名单") +
+                        " · 非 Wi-Fi " + (if (s.proxyOnNonWifi) "全局代理" else "直连")
+                } else "按当前 Wi-Fi SSID 自动覆盖代理模式",
+                leadingIcon = Icons.Rounded.Wifi,
+                position = ExpressiveItemPosition.MIDDLE,
+                trailing = {
+                    ExpressiveSwitch(
+                        checked = s.wifiPolicyEnabled,
+                        onCheckedChange = { on ->
+                            vm.applySettings(s.copy(wifiPolicyEnabled = on))
+                            if (on) {
+                                currentSsid = readCurrentSsid(ctx)
+                                ssidReadAttempted = true
+                            }
+                        }
+                    )
+                }
+            )
+            if (s.wifiPolicyEnabled) {
+                val missingFineLocation = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1 &&
+                    ContextCompat.checkSelfPermission(ctx, Manifest.permission.ACCESS_FINE_LOCATION) !=
+                    PackageManager.PERMISSION_GRANTED
+                val ssidHint = currentSsid?.let { "当前 SSID：$it" }
+                    ?: if (missingFineLocation) {
+                        "SSID 不可读：需要精确位置权限，且系统定位服务须开启"
+                    } else {
+                        "SSID 不可读：请开启系统定位服务，或检查当前 Wi-Fi 连接"
+                    }
+                ExpressiveListItem(
+                    title = "名单模式",
+                    subtitle = if (s.wifiPolicyMode == WifiPolicy.WHITELIST) {
+                        "白名单：名单内按规则，名单外直连"
+                    } else "黑名单：名单内直连，名单外按规则",
+                    position = ExpressiveItemPosition.MIDDLE,
+                    onClick = { dialog = "wifimode" }
+                )
+                ExpressiveListItem(
+                    title = if (s.wifiPolicyMode == WifiPolicy.WHITELIST) "编辑白名单" else "编辑黑名单",
+                    subtitle = "每行一个 SSID · 严格区分大小写",
+                    position = ExpressiveItemPosition.MIDDLE,
+                    onClick = { dialog = "wifilist" }
+                )
+                ExpressiveListItem(
+                    title = "非 Wi-Fi 走代理",
+                    subtitle = if (s.proxyOnNonWifi) "蜂窝网络等使用全局代理" else "蜂窝网络等使用全局直连",
+                    position = ExpressiveItemPosition.MIDDLE,
+                    trailing = {
+                        ExpressiveSwitch(
+                            checked = s.proxyOnNonWifi,
+                            onCheckedChange = { vm.applySettings(s.copy(proxyOnNonWifi = it)) }
+                        )
+                    }
+                )
+                Surface(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = expressiveItemShape(ExpressiveItemPosition.MIDDLE),
+                    color = cs.surfaceContainerLow
+                ) {
+                    Column(Modifier.padding(16.dp)) {
+                        Text(
+                            ssidHint,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = cs.onSurfaceVariant
+                        )
+                        if (currentSsid == null) {
+                            TextButton(onClick = {
+                                ssidReadAttempted = false
+                                if (missingFineLocation) {
+                                    wifiPermLauncher.launch(Manifest.permission.ACCESS_FINE_LOCATION)
+                                } else {
+                                    currentSsid = readCurrentSsid(ctx)
+                                    ssidReadAttempted = true
+                                }
+                            }) {
+                                Text(if (missingFineLocation) "授予精确位置权限" else "重新读取 SSID")
+                            }
+                        }
+                    }
+                }
+            }
+            ExpressiveListItem(
+                title = "允许外部控制",
+                subtitle = if (allowExternalControl) {
+                    "Tasker / 快捷指令可通过广播与 tunclash:// 深链启停代理"
+                } else {
+                    "已关闭 · 第三方应用无法操作代理"
+                },
+                leadingIcon = Icons.Rounded.Terminal,
+                position = ExpressiveItemPosition.MIDDLE,
+                trailing = {
+                    ExpressiveSwitch(
+                        checked = allowExternalControl,
+                        onCheckedChange = {
+                            allowExternalControl = it
+                            vm.setAllowExternalControl(it)
+                        }
                     )
                 }
             )
@@ -524,6 +649,23 @@ fun SettingsScreen(
         AdSourcesDialog(s, vm) { dialog = null }
     }
 
+    if (dialog == "wifilist") {
+        WifiListDialog(
+            whitelist = s.wifiPolicyMode == WifiPolicy.WHITELIST,
+            current = if (s.wifiPolicyMode == WifiPolicy.WHITELIST) s.wifiWhitelist else s.wifiBlacklist,
+            onDismiss = { dialog = null }
+        ) { value ->
+            vm.applySettings(
+                if (s.wifiPolicyMode == WifiPolicy.WHITELIST) {
+                    s.copy(wifiWhitelist = value)
+                } else {
+                    s.copy(wifiBlacklist = value)
+                }
+            )
+            dialog = null
+        }
+    }
+
     when (dialog) {
         "mode" -> ChoiceDialog(
             "默认模式",
@@ -535,6 +677,16 @@ fun SettingsScreen(
             s.mode,
             { dialog = null }
         ) { vm.setMode(it) }
+
+        "wifimode" -> ChoiceDialog(
+            "Wi-Fi 名单模式",
+            listOf(
+                WifiPolicy.BLACKLIST to "黑名单：名单内直连，名单外按规则",
+                WifiPolicy.WHITELIST to "白名单：名单内按规则，名单外直连"
+            ),
+            s.wifiPolicyMode,
+            { dialog = null }
+        ) { vm.applySettings(s.copy(wifiPolicyMode = it)) }
 
         "rule" -> ChoiceDialog(
             "分流规则",
@@ -596,6 +748,55 @@ fun SettingsScreen(
         ) { vm.applySettings(s.copy(logLevel = it)) }
     }
 }
+
+@Composable
+private fun WifiListDialog(
+    whitelist: Boolean,
+    current: String,
+    onDismiss: () -> Unit,
+    onApply: (String) -> Unit
+) {
+    var text by remember { mutableStateOf(current) }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(if (whitelist) "Wi-Fi 白名单" else "Wi-Fi 黑名单") },
+        text = {
+            OutlinedTextField(
+                value = text,
+                onValueChange = { text = it },
+                modifier = Modifier.fillMaxWidth(),
+                minLines = 5,
+                maxLines = 10,
+                placeholder = { Text("Home\nOffice Guest") },
+                supportingText = {
+                    Text(
+                        if (whitelist) "每行一个 SSID；名单内按规则，名单外直连"
+                        else "每行一个 SSID；名单内直连，名单外按规则"
+                    )
+                },
+                shape = RoundedCornerShape(14.dp)
+            )
+        },
+        confirmButton = {
+            Button(onClick = { onApply(WifiPolicy.ssids(text).joinToString("\n")) }) {
+                Text("保存")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("取消") }
+        }
+    )
+}
+
+@Suppress("MissingPermission")
+private fun readCurrentSsid(context: android.content.Context): String? = runCatching {
+    val manager = context.applicationContext.getSystemService(android.content.Context.WIFI_SERVICE)
+        as? WifiManager
+    manager?.connectionInfo?.ssid
+        ?.takeUnless { it.isBlank() || it == WifiManager.UNKNOWN_SSID }
+        ?.removeSurrounding("\"")
+        ?.takeUnless { it.isBlank() }
+}.getOrNull()
 
 @Composable
 private fun ConnectedThemeSelector(selected: String, onSelect: (String) -> Unit) {

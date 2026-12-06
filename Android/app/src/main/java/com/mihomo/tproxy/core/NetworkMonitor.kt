@@ -5,7 +5,11 @@ import android.net.ConnectivityManager
 import android.net.LinkProperties
 import android.net.Network
 import android.net.NetworkCapabilities
+import android.net.wifi.WifiInfo
+import android.net.wifi.WifiManager
+import android.os.Build
 import android.util.Log
+import com.mihomo.tproxy.model.ProxySettings
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -18,8 +22,42 @@ import kotlinx.coroutines.launch
 data class NetworkSnapshot(
     val fingerprint: String,
     val transportLabel: String,
-    val interfaceName: String = ""
+    val interfaceName: String = "",
+    val ssid: String? = null
 )
+
+object WifiPolicy {
+    const val BLACKLIST = "blacklist"
+    const val WHITELIST = "whitelist"
+
+    /** Returns a proxy-mode override, or null when the current network must not be overridden. */
+    fun resolve(
+        isWifi: Boolean,
+        ssid: String?,
+        settings: ProxySettings
+    ): String? {
+        if (!settings.wifiPolicyEnabled) return null
+        if (!isWifi) return if (settings.proxyOnNonWifi) "global" else "direct"
+
+        val currentSsid = ssid?.takeIf { it.isNotEmpty() && it != WifiManager.UNKNOWN_SSID } ?: return null
+        val listed = when (settings.wifiPolicyMode) {
+            BLACKLIST -> ssids(settings.wifiBlacklist).contains(currentSsid)
+            WHITELIST -> ssids(settings.wifiWhitelist).contains(currentSsid)
+            else -> return null
+        }
+        return when (settings.wifiPolicyMode) {
+            BLACKLIST -> if (listed) "direct" else "rule"
+            WHITELIST -> if (listed) "rule" else "direct"
+            else -> null
+        }
+    }
+
+    /** One SSID per line; empty lines are ignored and matching remains case-sensitive. */
+    fun ssids(value: String): Set<String> = value.lineSequence()
+        .map { it.trim() }
+        .filter { it.isNotEmpty() }
+        .toSet()
+}
 
 data class NetworkRecoveryResult(
     val transportLabel: String,
@@ -147,16 +185,10 @@ object NetworkRecovery {
         }
         val closed = api.closeAllConnections()
         val flushed = api.flushDnsCache()
-        val groups = autoGroups(api)
-        val probed = if (groups.isNotEmpty()) {
-            groups.map { name ->
-                async(Dispatchers.IO) {
-                    api.groupDelay(name, timeoutMs = probeTimeoutMs) != null
-                }
-            }.awaitAll().count { it }
-        } else {
-            0
-        }
+        // Probe only the currently selected group. Testing every auto group recursively
+        // re-tests nested leaves and can generate hundreds of probes during handoff.
+        val current = currentGroup(api)
+        val probed = if (current != null && api.groupDelay(current, timeoutMs = probeTimeoutMs) != null) 1 else 0
         val elapsedMs = ((System.nanoTime() - t0) / 1_000_000L).coerceAtLeast(1L)
         NetworkRecoveryResult(
             transportLabel = transportLabel,
@@ -190,18 +222,19 @@ object NetworkRecovery {
         return cm.getLinkProperties(network)?.interfaceName.orEmpty()
     }
 
-    private fun autoGroups(api: MihomoApi): List<String> {
-        val proxies = api.proxies()?.optJSONObject("proxies") ?: return emptyList()
-        val result = mutableListOf<String>()
-        val it = proxies.keys()
-        while (it.hasNext()) {
-            val name = it.next()
-            val obj = proxies.optJSONObject(name) ?: continue
-            if (obj.optString("type") in AUTO_GROUP_TYPES && obj.optJSONArray("all") != null) {
-                result += name
-            }
+    internal fun currentGroup(api: MihomoApi): String? {
+        val proxies = api.proxies()?.optJSONObject("proxies") ?: return null
+        var name = "🚀 节点选择"
+        // A Selector can contain nested groups and /group/delay would recursively
+        // probe all of them. Follow the active chain and probe only an automatic
+        // URLTest/Fallback/LoadBalance group, never the Selector itself.
+        repeat(3) {
+            val group = proxies.optJSONObject(name) ?: return null
+            if (group.optString("type") in AUTO_GROUP_TYPES) return name
+            name = group.optString("now")
+            if (name.isBlank()) return null
         }
-        return result
+        return null
     }
 }
 
@@ -209,13 +242,15 @@ object NetworkRecovery {
  * Listens for Android default-network changes (Wi-Fi <-> Cellular, SSID/subnet changes)
  * and invokes [onNetworkSwitched] after debouncing.
  */
-class NetworkMonitor(
+class NetworkMonitor @Suppress("MissingPermission") constructor(
     ctx: Context,
     scope: CoroutineScope,
     debounceMs: Long = 500L,
     onNetworkSwitched: suspend (NetworkSnapshot) -> Unit
 ) {
-    private val cm = ctx.applicationContext.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+    private val appContext = ctx.applicationContext
+    private val cm = appContext.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+    private val wifiManager = appContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
     private val debouncer = NetworkSwitchDebouncer(scope, debounceMs, onNetworkSwitched)
     private var registered = false
 
@@ -245,13 +280,49 @@ class NetworkMonitor(
             ?.sorted()
             ?.joinToString(",")
             .orEmpty()
-        val fp = "${network.networkHandle}|$label|$iface|$addrs"
+        val ssid = currentSsid(caps)
+        // Include SSID in the fingerprint so a same-subnet AP switch still emits a new snapshot.
+        val fp = "${network.networkHandle}|$label|$iface|$addrs|${ssid.orEmpty()}"
         debouncer.onNetworkChanged(
             NetworkSnapshot(
                 fingerprint = fp,
                 transportLabel = label,
-                interfaceName = iface
+                interfaceName = iface,
+                ssid = ssid
             )
+        )
+    }
+
+    private fun currentSsid(caps: NetworkCapabilities?): String? {
+        if (caps?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) != true) return null
+        return runCatching {
+            val wifiInfo = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                caps.transportInfo as? WifiInfo
+            } else {
+                null
+            }
+            val raw = wifiInfo?.ssid ?: wifiManager?.connectionInfo?.ssid
+            raw?.takeUnless { it == WifiManager.UNKNOWN_SSID || it.isBlank() }
+                ?.removeSurrounding("\"")
+                ?.takeUnless { it.isBlank() }
+        }.getOrNull()
+    }
+
+    /** Reads the actual default network once; used for startup policy evaluation. */
+    @Suppress("MissingPermission")
+    fun currentSnapshot(): NetworkSnapshot? {
+        val manager = cm ?: return null
+        val network = runCatching { manager.activeNetwork }.getOrNull() ?: return null
+        val caps = runCatching { manager.getNetworkCapabilities(network) }.getOrNull()
+        val lp = runCatching { manager.getLinkProperties(network) }.getOrNull()
+        val label = transportLabel(caps)
+        val iface = lp?.interfaceName.orEmpty()
+        val ssid = currentSsid(caps)
+        return NetworkSnapshot(
+            fingerprint = "startup|$network|$label|$iface|${ssid.orEmpty()}",
+            transportLabel = label,
+            interfaceName = iface,
+            ssid = ssid
         )
     }
 

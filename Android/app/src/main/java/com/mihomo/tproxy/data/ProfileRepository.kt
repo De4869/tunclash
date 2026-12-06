@@ -4,12 +4,44 @@ import com.mihomo.tproxy.core.ConfigComposer
 import com.mihomo.tproxy.model.Profile
 import com.mihomo.tproxy.model.ProxySettings
 import com.mihomo.tproxy.model.RuleSource
+import java.util.concurrent.Callable
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
+
+/** Outcome for one URL subscription; local and merge profiles are not jobs. */
+data class ProfileUpdateResult(
+    val id: String,
+    val name: String,
+    val success: Boolean,
+    val error: String? = null
+)
+
+data class ProfileUpdateSummary(
+    val results: List<ProfileUpdateResult>,
+    val mergeUpdated: Boolean
+) {
+    val successCount: Int get() = results.count { it.success }
+    val failures: List<ProfileUpdateResult> get() = results.filterNot { it.success }
+}
 
 /**
  * Owns subscription fetching, local/link parsing, multi-subscription merging,
  * online ad-rule refreshes, and active YAML composition.
  */
-class ProfileRepository(private val settingsRepo: SettingsRepository) {
+class ProfileRepository(
+    private val settingsRepo: SettingsRepository,
+    private val fetcher: (String, Int, Boolean) -> SubResult = { url, _, insecure ->
+        SubFetcher.fetch(url, insecure = insecure)
+    }
+) {
+    private fun requireUsableSubscription(content: String, previousContent: String) {
+        require(content.isNotBlank() || previousContent.isBlank()) { "订阅返回空内容，已保留原配置" }
+        val trimmed = content.trimStart()
+        require(!trimmed.startsWith("<")) { "订阅返回的是网页而非代理配置，已保留原配置" }
+        val recognized = trimmed.contains("proxies:") || trimmed.contains("proxy-providers:") ||
+            trimmed.contains("proxy-groups:") || com.mihomo.tproxy.core.ShareLinks.looksLikeLinks(trimmed)
+        require(recognized) { "订阅内容不是有效的 Clash 配置或节点链接，已保留原配置" }
+    }
 
     fun refreshNodeCounts() {
         var changed = false
@@ -24,8 +56,12 @@ class ProfileRepository(private val settingsRepo: SettingsRepository) {
         if (changed) settingsRepo.replaceProfiles(fixed)
     }
 
-    fun composeActive(resolveUids: (Set<String>) -> Set<Int>): String {
-        val raw = settingsRepo.settings.value
+    fun composeActive(resolveUids: (Set<String>) -> Set<Int>): String =
+        composeActive(settingsRepo.settings.value, resolveUids)
+
+    /** Composes a candidate without requiring it to be persisted first. */
+    fun composeActive(candidate: ProxySettings, resolveUids: (Set<String>) -> Set<Int>): String {
+        val raw = candidate
         val s = if (raw.perAppEnabled) raw.copy(perAppUids = resolveUids(raw.perAppPackages)) else raw
         val p = settingsRepo.profile(settingsRepo.activeId.value)
         return when {
@@ -44,7 +80,8 @@ class ProfileRepository(private val settingsRepo: SettingsRepository) {
         val isUrl = (text.startsWith("http://") || text.startsWith("https://")) && !text.contains("\n")
         return if (isUrl) {
             runCatching {
-                val sub = SubFetcher.fetch(text, insecure = settingsRepo.settings.value.skipTlsVerify)
+                val sub = fetcher(text, 20000, settingsRepo.settings.value.skipTlsVerify)
+                requireUsableSubscription(sub.content, "")
                 val p = Profile(
                     id = settingsRepo.newId(),
                     name = sub.title.ifBlank { "订阅 " + (settingsRepo.profiles.value.size + 1) },
@@ -85,7 +122,8 @@ class ProfileRepository(private val settingsRepo: SettingsRepository) {
         val p = settingsRepo.profile(id) ?: return Result.failure(IllegalStateException("配置不存在"))
         if (p.url.isBlank()) return Result.failure(IllegalStateException("本地配置无需更新"))
         return runCatching {
-            val sub = SubFetcher.fetch(p.url, insecure = settingsRepo.settings.value.skipTlsVerify)
+            val sub = fetcher(p.url, 20000, settingsRepo.settings.value.skipTlsVerify)
+            requireUsableSubscription(sub.content, p.content)
             val next = p.copy(
                 content = sub.content,
                 updatedAt = System.currentTimeMillis(),
@@ -100,29 +138,50 @@ class ProfileRepository(private val settingsRepo: SettingsRepository) {
         }
     }
 
+    /** Backwards-compatible aggregate used by existing callers. */
     fun updateAll(): Pair<Int, Boolean> {
-        var ok = 0
+        val summary = updateAllDetailed()
+        return summary.successCount to summary.mergeUpdated
+    }
+
+    /** Fetches at most three subscriptions at once and commits only successes. */
+    fun updateAllDetailed(): ProfileUpdateSummary {
         val insecure = settingsRepo.settings.value.skipTlsVerify
-        settingsRepo.profiles.value.filter { it.kind == "url" && it.url.isNotBlank() }.forEach { p ->
-            val r = runCatching { SubFetcher.fetch(p.url, insecure = insecure) }
-            if (r.isSuccess) {
-                val sub = r.getOrThrow()
-                settingsRepo.upsertProfile(
-                    p.copy(
-                        content = sub.content,
-                        updatedAt = System.currentTimeMillis(),
-                        upload = sub.upload,
-                        download = sub.download,
-                        total = sub.total,
-                        expire = sub.expire,
-                        nodeCount = ConfigComposer.nodeCount(sub.content)
-                    )
-                )
-                ok++
+        val targets = settingsRepo.profiles.value.filter { it.kind == "url" && it.url.isNotBlank() }
+        if (targets.isEmpty()) return ProfileUpdateSummary(emptyList(), refreshMerge())
+        val pool = Executors.newFixedThreadPool(minOf(3, targets.size))
+        try {
+            val jobs = targets.map { p ->
+                Callable {
+                    try {
+                        val sub = fetcher(p.url, 20000, insecure)
+                        requireUsableSubscription(sub.content, p.content)
+                        val next = p.copy(
+                            content = sub.content,
+                            updatedAt = System.currentTimeMillis(),
+                            upload = sub.upload,
+                            download = sub.download,
+                            total = sub.total,
+                            expire = sub.expire,
+                            nodeCount = ConfigComposer.nodeCount(sub.content)
+                        )
+                        settingsRepo.upsertProfile(next)
+                        ProfileUpdateResult(p.id, p.name, true)
+                    } catch (t: Throwable) {
+                        ProfileUpdateResult(
+                            p.id, p.name, false,
+                            t.message?.takeIf { it.isNotBlank() } ?: t.javaClass.simpleName
+                        )
+                    }
+                }
             }
+            // invokeAll preserves target order even though the requests run concurrently.
+            val results = pool.invokeAll(jobs).map { it.get() }
+            return ProfileUpdateSummary(results, refreshMerge())
+        } finally {
+            pool.shutdownNow()
+            pool.awaitTermination(5, TimeUnit.SECONDS)
         }
-        val hasMerge = refreshMerge()
-        return ok to hasMerge
     }
 
     fun refreshMerge(): Boolean {

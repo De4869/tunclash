@@ -122,8 +122,13 @@ object CoreUpdater {
         return null
     }
 
-    /** Downloads the .gz asset, falling back to a mirror prefix. */
-    fun download(url: String, useProxy: Boolean, onProgress: (Int) -> Unit): ByteArray? {
+    /** Downloads the complete .gz asset, falling back to a mirror prefix. */
+    fun download(
+        url: String,
+        useProxy: Boolean,
+        expectedSize: Long = 0L,
+        onProgress: (Int) -> Unit
+    ): ByteArray? {
         val candidates = listOf(url, "https://gh-proxy.com/" + url)
         for (candidate in candidates) {
             val bytes = runCatching {
@@ -131,17 +136,29 @@ object CoreUpdater {
                 c.readTimeout = 30000
                 try {
                     if (c.responseCode !in 200..299) return@runCatching null
-                    val total = c.contentLength.toLong()
+                    val total = c.contentLengthLong
+                    if (total == 0L || (expectedSize > 0L && total >= 0L && total != expectedSize)) {
+                        return@runCatching null
+                    }
                     val out = ByteArrayOutputStream()
                     c.inputStream.use { input ->
                         val buf = ByteArray(64 * 1024)
                         var sum = 0L
                         while (true) {
                             val read = input.read(buf)
-                            if (read <= 0) break
-                            out.write(buf, 0, read)
+                            if (read < 0) break
+                            if (read == 0) continue
                             sum += read
-                            if (total > 0) onProgress((sum * 100 / total).toInt().coerceIn(0, 100))
+                            if ((total > 0L && sum > total) ||
+                                (expectedSize > 0L && sum > expectedSize)) {
+                                throw java.io.IOException("响应字节数超过声明大小")
+                            }
+                            out.write(buf, 0, read)
+                            if (total > 0L) onProgress((sum * 100 / total).toInt().coerceIn(0, 100))
+                        }
+                        if ((total > 0L && sum != total) ||
+                            (expectedSize > 0L && sum != expectedSize)) {
+                            throw java.io.IOException("下载不完整")
                         }
                     }
                     out.toByteArray()

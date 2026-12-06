@@ -96,6 +96,7 @@
     <span class="pill" id="pill" style="color:var(--faint)"><i class="dot"></i><span id="pillText">检测中</span></span>
     <button class="iconbtn" id="themeBtn" onclick="toggleTheme()">☾</button>
   </div>
+  <div id="appNotice" class="card" style="display:none;margin:10px 0 0;padding:10px 12px;border:1px solid var(--line);border-radius:12px;color:var(--muted);font-size:12px;line-height:1.5"></div>
   <div id="view"></div>
 </div>
 <nav class="nav">
@@ -129,12 +130,24 @@ async function sh(cmd){
 function b64(s){return btoa(unescape(encodeURIComponent(s)));}
 async function writeFile(p,t){await sh("printf '%s' '"+b64(t)+"' | base64 -d > '"+p+"'");}
 async function api(path,method,body){let c="curl -s -m 6 -H 'Authorization: Bearer "+secret+"' ";if(method&&method!=="GET"){if(body!==undefined){await writeFile("/data/local/tmp/.tc_body.json",body);c+="-X "+method+" -H 'Content-Type: application/json' --data-binary @/data/local/tmp/.tc_body.json ";}else c+="-X "+method+" ";}c+="'"+API+path+"'";const o=await sh(c);if(!o)return null;try{return JSON.parse(o);}catch(e){return null;}}
-async function loadSecret(){secret=await sh("cat "+DIR+"/secret 2>/dev/null");if(!secret)secret=await sh("grep '^secret:' "+DIR+"/data/config.yaml | head -1 | sed 's/.*: *//' | tr -d '\"'");}
+async function loadSecret(){secret=await sh("grep '^secret:' "+DIR+"/data/config.yaml 2>/dev/null | head -1 | sed 's/.*: *//' | tr -d '\"'");if(!secret)secret=await sh("cat "+DIR+"/secret 2>/dev/null");}
 function fmt(v){v=Number(v)||0;if(v<1024)return Math.round(v)+" B";if(v<1048576)return (v/1024).toFixed(1)+" KB";if(v<1073741824)return (v/1048576).toFixed(1)+" MB";return (v/1073741824).toFixed(2)+" GB";}
 function esc(s){return String(s||"").replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));}
 function applyTheme(t){document.documentElement.dataset.theme=t;localStorage.setItem("tc-theme",t);const b=document.getElementById("themeBtn");if(b)b.textContent=t==="light"?"☀":"☾";}
 function toggleTheme(){applyTheme(document.documentElement.dataset.theme==="light"?"dark":"light");}
-async function refresh(){try{await loadSecret();const pid=await sh("sh "+DIR+"/ctl.sh status");state.running=pid.indexOf("running")>=0;const ver=state.running?await api("/version"):null;const cfg=state.running?await api("/configs"):null;state.mode=(cfg&&cfg.mode)||"rule";const pf=state.running&&!!(await sh("test -f "+DIR+"/run/paused && echo 1"));state.paused=pf&&state.mode==="direct";if(!state.paused&&pf)await sh("rm -f "+DIR+"/run/paused");const px=state.running?await api("/proxies"):null;if(px&&px.proxies){state.groups=[];state.nodes={};
+async function checkAppNotice(){
+  try{
+    const box=document.getElementById("appNotice");if(!box)return;
+    const app=await sh("pm path com.mihomo.tproxy 2>/dev/null");
+    const managed=await sh("test -f "+DIR+"/run/app-managed && echo 1");
+    let msg="";
+    if(managed)msg="当前配置由 TunClash App 托管，这里重新生成会覆盖 App 写入的分流规则与自定义规则；已自动备份为 config.yaml.app.bak。";
+    else if(app)msg="检测到已安装 TunClash App：两边共用同一份运行时与配置，建议只在一处修改，避免互相覆盖。";
+    box.textContent=msg;
+    box.style.display=msg?"block":"none";
+  }catch(e){}
+}
+async function refresh(){try{await loadSecret();await checkAppNotice();const pid=await sh("sh "+DIR+"/ctl.sh status");state.running=pid.indexOf("running")>=0;const ver=state.running?await api("/version"):null;const cfg=state.running?await api("/configs"):null;state.mode=(cfg&&cfg.mode)||"rule";const pf=state.running&&!!(await sh("test -f "+DIR+"/run/paused && echo 1"));state.paused=pf&&state.mode==="direct";if(!state.paused&&pf)await sh("rm -f "+DIR+"/run/paused");const px=state.running?await api("/proxies"):null;if(px&&px.proxies){state.groups=[];state.nodes={};
       var BUILTIN0={DIRECT:1,REJECT:1,"REJECT-DROP":1,PASS:1,"PASS-RULE":1,COMPATIBLE:1};
       for(const k in px.proxies){const p=px.proxies[k];if(p.all)state.groups.push(p);else if(!BUILTIN0[k])state.nodes[k]=p;}
       const rank=x=>x.name==="🚀 节点选择"?0:x.name==="GLOBAL"?9:x.type==="Selector"?1:x.name==="♻️ 自动选择"?2:3;

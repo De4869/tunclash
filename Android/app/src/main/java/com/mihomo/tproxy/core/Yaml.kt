@@ -62,6 +62,27 @@ object Yaml {
         return lines.joinToString("\n")
     }
 
+    /** Appends before the final MATCH when possible, otherwise at the end of rules. */
+    fun appendRules(yaml: String, rules: List<String>): String {
+        if (rules.isEmpty()) return yaml
+        val lines = yaml.lines().toMutableList()
+        val start = lines.indexOfFirst { it.matches(Regex("""^rules:\s*(?:#.*)?$""")) }
+        if (start < 0) return yaml.trimEnd() + "\n\nrules:\n" + rules.joinToString("\n") { "  - $it" } + "\n"
+        var insertAt = lines.size
+        var indent = "  "
+        for (i in start + 1 until lines.size) {
+            val line = lines[i]
+            if (line.isNotBlank() && !line.startsWith(" ") && !line.startsWith("\t")) { insertAt = i; break }
+            val item = line.trimStart()
+            if (!item.startsWith("-")) continue
+            indent = line.substringBefore('-')
+            val value = unquote(item.removePrefix("-").trim())
+            if (value.startsWith("MATCH,", ignoreCase = true)) { insertAt = i; break }
+        }
+        lines.addAll(insertAt, rules.map { indent + "- " + it })
+        return lines.joinToString("\n")
+    }
+
     fun hasProxies(yaml: String): Boolean =
         yaml.lines().any { it.matches(Regex("""^proxies:\s*(?:#.*)?$""")) }
 
