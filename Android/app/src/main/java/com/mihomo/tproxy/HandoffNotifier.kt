@@ -17,6 +17,7 @@ import android.os.Build
 object HandoffNotifier {
     const val CHANNEL_ID = "net_handoff"
     private const val NOTIF_ID = 1042
+    private const val CRITICAL_NOTIF_ID = 1043
     private const val TIMEOUT_MS = 4000L
 
     fun hasPermission(ctx: Context): Boolean {
@@ -41,7 +42,7 @@ object HandoffNotifier {
         nm.createNotificationChannel(ch)
     }
 
-    fun show(ctx: Context, message: String): Boolean {
+    fun show(ctx: Context, message: String, critical: Boolean = false): Boolean {
         if (message.isBlank() || !hasPermission(ctx)) return false
         val nm = ctx.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return false
         ensureChannel(ctx)
@@ -51,24 +52,26 @@ object HandoffNotifier {
         }
         val pi = PendingIntent.getActivity(
             ctx,
-            0,
+            if (critical) 1 else 0,
             openIntent,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
 
-        val notif = Notification.Builder(ctx, CHANNEL_ID)
+        val builder = Notification.Builder(ctx, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_tile)
             .setContentTitle("TunClash")
             .setContentText(message)
             .setContentIntent(pi)
             .setAutoCancel(true)
-            .setTimeoutAfter(TIMEOUT_MS)
-            .setCategory(Notification.CATEGORY_STATUS)
+            .setCategory(if (critical) Notification.CATEGORY_ERROR else Notification.CATEGORY_STATUS)
             .setOnlyAlertOnce(false)
-            .build()
+        if (!critical) {
+            builder.setTimeoutAfter(TIMEOUT_MS)
+        }
+        val notif = builder.build()
 
         return runCatching {
-            nm.notify(NOTIF_ID, notif)
+            nm.notify(if (critical) CRITICAL_NOTIF_ID else NOTIF_ID, notif)
             true
         }.getOrDefault(false)
     }

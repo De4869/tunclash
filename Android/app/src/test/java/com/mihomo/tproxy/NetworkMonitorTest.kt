@@ -41,4 +41,26 @@ class NetworkMonitorTest {
         delay(200)
         assertEquals(2, fired.size)
     }
+
+    @Test
+    fun statefulTransportDetectionMatchesQuicAndIgnoresPlainTcp() {
+        val proxies = org.json.JSONObject(
+            """
+            {
+              "GLOBAL": {"type": "Selector", "now": "DIRECT", "all": ["DIRECT"]},
+              "雪山·Link": {"type": "Selector", "now": "自动选择", "all": ["自动选择", "Hy2Node"]},
+              "自动选择": {"type": "URLTest", "now": "Hy2Node", "all": ["Hy2Node", "SsNode"]},
+              "Hy2Node": {"type": "Hysteria2"},
+              "SsNode": {"type": "Shadowsocks"}
+            }
+            """.trimIndent()
+        )
+        assertEquals("Hysteria2", com.mihomo.tproxy.core.NetworkRecovery.activeLeafType(proxies))
+        org.junit.Assert.assertTrue(com.mihomo.tproxy.core.NetworkRecovery.isStatefulTransport("Hysteria2"))
+        org.junit.Assert.assertTrue(com.mihomo.tproxy.core.NetworkRecovery.isStatefulTransport("TUIC"))
+        org.junit.Assert.assertTrue(com.mihomo.tproxy.core.NetworkRecovery.isStatefulTransport("WireGuard"))
+        org.junit.Assert.assertFalse(com.mihomo.tproxy.core.NetworkRecovery.isStatefulTransport("Shadowsocks"))
+        org.junit.Assert.assertFalse(com.mihomo.tproxy.core.NetworkRecovery.isStatefulTransport("Vless"))
+        org.junit.Assert.assertFalse(com.mihomo.tproxy.core.NetworkRecovery.isStatefulTransport("Trojan"))
+    }
 }

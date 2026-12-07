@@ -45,7 +45,9 @@ import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.sync.withPermit
 import org.json.JSONObject
 import java.net.HttpURLConnection
@@ -131,6 +133,7 @@ class CoreRepository(
         private const val APP_UPDATE_TTL_MS = 60L * 60L * 1000L
     }
 
+    private val engineMutex = Mutex()
     private val logBufferLock = Any()
     private val logRingBuffer = ArrayDeque<String>(400)
     @Volatile
@@ -329,13 +332,14 @@ class CoreRepository(
      * Last resort when the proxy cannot be recovered after a network change: stop it so
      * policy routing is removed and the phone falls back to normal direct networking.
      */
-    private fun stopProxyForSafety() {
+    private suspend fun stopProxyForSafety() = engineMutex.withLock {
         expectingStop = true
         try {
             core.stop()
         } finally {
             expectingStop = false
         }
+        core.clearPauseFlag()
         core.cleanupStaleRouting()
         _trafficState.update { it.copy(upSpeed = 0L, downSpeed = 0L) }
         _proxiesState.value = ProxiesUiState()
@@ -345,17 +349,36 @@ class CoreRepository(
         }
         val msg = "网络切换后代理无法恢复 · 已停止代理并恢复直连"
         emitMessage(msg)
-        HandoffNotifier.show(app, msg)
+        HandoffNotifier.show(app, msg, critical = true)
+    }
+
+    private fun enrichSnapshot(snapshot: com.mihomo.tproxy.core.NetworkSnapshot): com.mihomo.tproxy.core.NetworkSnapshot {
+        if (snapshot.transportLabel != "Wi-Fi" || !snapshot.ssid.isNullOrBlank()) return snapshot
+        if (!settingsRepo.settings.value.wifiPolicyEnabled) return snapshot
+        val rootSsid = NetworkRecovery.readRootWifiSsid(snapshot.interfaceName)
+        return if (rootSsid.isNullOrBlank()) snapshot else snapshot.copy(ssid = rootSsid)
     }
 
     private suspend fun handleNetworkSwitch(snapshot: com.mihomo.tproxy.core.NetworkSnapshot) {
         // A new network is a fresh context: let the Wi-Fi policy take over again.
         manualModeOverride = false
-        val transportLabel = snapshot.transportLabel
-        val interfaceName = snapshot.interfaceName
+        val effectiveSnapshot = enrichSnapshot(snapshot)
+        val transportLabel = effectiveSnapshot.transportLabel
+        val interfaceName = effectiveSnapshot.interfaceName
         if (!_coreState.value.coreRunning && api.version() == null) return
-        val res = NetworkRecovery.recover(api, transportLabel, interfaceName)
-        applyNetworkPolicy(snapshot)
+        // Only allow targeted QUIC soft-reload when no config write is currently in progress.
+        val lockedForReload = engineMutex.tryLock()
+        val res = try {
+            NetworkRecovery.recover(
+                api = api,
+                transportLabel = transportLabel,
+                interfaceName = interfaceName,
+                softReloadPath = if (lockedForReload) CoreManager.CONFIG else ""
+            )
+        } finally {
+            if (lockedForReload) engineMutex.unlock()
+        }
+        applyNetworkPolicy(effectiveSnapshot)
         refreshProxies()
         refreshConnections()
         // If root-side ctl.sh netwatch already rebound & notified while frozen, avoid duplicates.
@@ -403,7 +426,16 @@ class CoreRepository(
         val savedMode = settingsRepo.settings.value.mode
         val liveConfig = if (running) api.configs() else null
         val coreMode = liveConfig?.optString("mode") ?: savedMode
-        val (paused, effectiveMode) = resolvePauseState(running, coreMode, savedMode, settingsRepo.paused.value)
+        // Sync WebUI <-> App pause state only when the live core is in direct mode,
+        // so steady-state rule/global polling pays zero su overhead.
+        val sharedPauseFlag = if (running && coreMode == "direct" && _coreState.value.rootOk) {
+            core.pauseFlagState()
+        } else {
+            null
+        }
+        val (paused, effectiveMode) = resolvePauseState(
+            running, coreMode, savedMode, sharedPauseFlag ?: settingsRepo.paused.value
+        )
         if (settingsRepo.paused.value != paused) {
             settingsRepo.setPaused(paused)
         }
@@ -413,7 +445,7 @@ class CoreRepository(
             // Left alone they blackhole every packet, so restore direct networking.
             core.cleanupStaleRouting()
             emitMessage("内核异常退出，已恢复直连")
-            HandoffNotifier.show(app, "内核异常退出 · 已恢复直连，可重新开启代理")
+            HandoffNotifier.show(app, "内核异常退出 · 已恢复直连，可重新开启代理", critical = true)
         }
         val startedAt = when {
             !running -> 0L
@@ -515,7 +547,7 @@ class CoreRepository(
 
     private fun desiredMode(): String {
         if (manualModeOverride) return settingsRepo.settings.value.mode
-        val override = networkMonitor.currentSnapshot()?.let(::policyOverride)
+        val override = networkMonitor.currentSnapshot()?.let(::enrichSnapshot)?.let(::policyOverride)
         return override ?: settingsRepo.settings.value.mode
     }
 
@@ -528,10 +560,26 @@ class CoreRepository(
     }
 
     private fun applyCurrentNetworkPolicy() {
-        networkMonitor.currentSnapshot()?.let(::applyNetworkPolicy)
+        networkMonitor.currentSnapshot()?.let(::enrichSnapshot)?.let(::applyNetworkPolicy)
     }
 
-    private fun startEngine(): Boolean {
+    /**
+     * Persists Wi-Fi / scenario policy fields without rewriting config.yaml or
+     * triggering a disruptive Mihomo hot reload (these fields do not affect YAML).
+     */
+    fun updateWifiPolicy(s: ProxySettings) {
+        scope.launch {
+            manualModeOverride = false
+            settingsRepo.updateSettings(s)
+            if (api.version() != null || core.status()) {
+                applyCurrentNetworkPolicy()
+            }
+            emitMessage("场景策略已更新")
+        }
+    }
+
+    /** Must be called while holding [engineMutex]. */
+    private suspend fun startEngineLocked(): Boolean {
         if (api.version() == null && !core.status()) {
             val yaml = profileRepo.composeActive(::resolveUids)
             if (!writeValidated(yaml)) return false
@@ -543,16 +591,18 @@ class CoreRepository(
             var ok = false
             for (i in 0 until 40) {
                 if (api.version() != null) { ok = true; break }
-                Thread.sleep(120)
+                delay(120)
             }
             if (!ok) {
                 emitMessage("内核未响应，请查看日志")
                 // It may have created the TUN and rules before failing to answer; stop
                 // so the device keeps working on direct networking.
-                core.stop()
+                expectingStop = true
+                try { core.stop() } finally { expectingStop = false }
                 return false
             }
             settingsRepo.setPaused(false)
+            core.clearPauseFlag()
             // Bind the live uplink before anything dials; see ensureUplinkBound().
             bindPhysicalUplink()
             val mode = desiredMode()
@@ -568,26 +618,28 @@ class CoreRepository(
     /** Idempotent automation entry: start/resume must never accidentally pause a live core. */
     fun startProxy(onComplete: () -> Unit = {}) {
         scope.launch {
-            _coreState.update { it.copy(busy = true) }
-            try {
-                if (!RootShell.hasRoot()) {
-                    emitMessage("未获得 Root 权限，请先打开应用授权")
-                    return@launch
-                }
-                if (!ensureInstalled()) return@launch
-                val running = api.version() != null || core.status()
-                if (!running) {
-                    startEngine()
-                } else if (settingsRepo.paused.value) {
-                    if (api.setMode(desiredMode())) {
-                        settingsRepo.setPaused(false)
-                        core.clearPauseFlag()
+            engineMutex.withLock {
+                _coreState.update { it.copy(busy = true) }
+                try {
+                    if (!RootShell.hasRoot()) {
+                        emitMessage("未获得 Root 权限，请先打开应用授权")
+                        return@withLock
                     }
+                    if (!ensureInstalled()) return@withLock
+                    val running = api.version() != null || core.status()
+                    if (!running) {
+                        startEngineLocked()
+                    } else if (settingsRepo.paused.value || core.pauseFlagState() == true) {
+                        if (api.setMode(desiredMode())) {
+                            settingsRepo.setPaused(false)
+                            core.clearPauseFlag()
+                        }
+                    }
+                    refreshStatus(light = true)
+                } finally {
+                    _coreState.update { it.copy(busy = false) }
+                    onComplete()
                 }
-                refreshStatus(light = true)
-            } finally {
-                _coreState.update { it.copy(busy = false) }
-                onComplete()
             }
         }
     }
@@ -595,84 +647,108 @@ class CoreRepository(
     /** Idempotent pause: only changes a running, unpaused proxy to direct mode. */
     fun pauseProxy(onComplete: () -> Unit = {}) {
         scope.launch {
-            try {
-                val running = api.version() != null || core.status()
-                if (running && !settingsRepo.paused.value && api.setMode("direct")) {
-                    settingsRepo.setPaused(true)
-                    core.setPauseFlag(settingsRepo.settings.value.mode)
+            engineMutex.withLock {
+                try {
+                    val running = api.version() != null || core.status()
+                    if (running && !settingsRepo.paused.value && api.setMode("direct")) {
+                        settingsRepo.setPaused(true)
+                        core.setPauseFlag(settingsRepo.settings.value.mode)
+                    }
+                    refreshStatus(light = true)
+                } finally {
+                    onComplete()
                 }
-                refreshStatus(light = true)
-            } finally {
-                onComplete()
             }
         }
     }
 
     fun resumeProxy(onComplete: () -> Unit = {}) = startProxy(onComplete)
 
-    fun toggleProxy() {
+    fun toggleProxy(onComplete: () -> Unit = {}) {
         scope.launch {
-            _coreState.update { it.copy(busy = true) }
-            try {
-                val running = api.version() != null || core.status()
-                if (!running) {
-                    settingsRepo.setPaused(false)
-                    if (startEngine()) emitMessage("代理已开启")
-                } else {
-                    val paused = _coreState.value.paused || settingsRepo.paused.value
-                    val target = if (paused) desiredMode() else "direct"
-                    val ok = api.setMode(target)
-                    if (ok) {
-                        settingsRepo.setPaused(!paused)
-                        if (paused) core.clearPauseFlag()
-                        else core.setPauseFlag(settingsRepo.settings.value.mode)
+            engineMutex.withLock {
+                _coreState.update { it.copy(busy = true) }
+                try {
+                    val running = api.version() != null || core.status()
+                    if (!running) {
+                        settingsRepo.setPaused(false)
+                        core.clearPauseFlag()
+                        if (startEngineLocked()) emitMessage("代理已开启")
+                    } else {
+                        val liveMode = api.configs()?.optString("mode").orEmpty()
+                        val paused = liveMode == "direct" &&
+                            (_coreState.value.paused || settingsRepo.paused.value || core.pauseFlagState() == true)
+                        val target = if (paused) desiredMode() else "direct"
+                        val ok = api.setMode(target)
+                        if (ok) {
+                            settingsRepo.setPaused(!paused)
+                            if (paused) core.clearPauseFlag()
+                            else core.setPauseFlag(settingsRepo.settings.value.mode)
+                        }
+                        emitMessage(if (paused) "代理已恢复" else "代理已暂停（内核仍在运行）")
                     }
-                    emitMessage(if (paused) "代理已恢复" else "代理已暂停（内核仍在运行）")
+                    refreshStatus(light = true)
+                } finally {
+                    _coreState.update { it.copy(busy = false) }
+                    onComplete()
                 }
-                refreshStatus(light = true)
-            } finally {
-                _coreState.update { it.copy(busy = false) }
             }
         }
     }
 
     fun stopCore(onComplete: () -> Unit = {}) {
         scope.launch {
-            expectingStop = true
-            try {
-                settingsRepo.setPaused(false)
-                core.clearPauseFlag()
-                persistTrafficNow()
-                core.stop()
-                _trafficState.update { it.copy(upSpeed = 0L, downSpeed = 0L) }
-                _proxiesState.value = ProxiesUiState()
-                _connectionsState.value = ConnectionsUiState()
-                _outboundIpState.value = OutboundIpState()
-                lastIpNodeKey = ""
-                lastIpProbeMs = 0L
-                _coreState.update {
-                    it.copy(
-                        coreRunning = false,
-                        paused = false,
-                        startedAt = 0L,
-                        lastNetworkEvent = "",
-                        mode = settingsRepo.settings.value.mode
-                    )
+            engineMutex.withLock {
+                expectingStop = true
+                try {
+                    settingsRepo.setPaused(false)
+                    core.clearPauseFlag()
+                    persistTrafficNow()
+                    core.stop()
+                    _trafficState.update { it.copy(upSpeed = 0L, downSpeed = 0L) }
+                    _proxiesState.value = ProxiesUiState()
+                    _connectionsState.value = ConnectionsUiState()
+                    _outboundIpState.value = OutboundIpState()
+                    lastIpNodeKey = ""
+                    lastIpProbeMs = 0L
+                    _coreState.update {
+                        it.copy(
+                            coreRunning = false,
+                            paused = false,
+                            startedAt = 0L,
+                            lastNetworkEvent = "",
+                            mode = settingsRepo.settings.value.mode
+                        )
+                    }
+                    emitMessage("内核已停止")
+                } finally {
+                    expectingStop = false
+                    onComplete()
                 }
-                emitMessage("内核已停止")
-            } finally {
-                expectingStop = false
-                onComplete()
             }
         }
     }
 
     fun restartCore() {
         scope.launch {
-            core.stop()
-            delay(300)
-            if (startEngine()) emitMessage("已重启") else emitMessage("重启失败")
-            refreshStatus()
+            engineMutex.withLock {
+                _coreState.update { it.copy(busy = true) }
+                expectingStop = true
+                try {
+                    settingsRepo.setPaused(false)
+                    core.clearPauseFlag()
+                    core.stop()
+                } finally {
+                    expectingStop = false
+                }
+                try {
+                    delay(300)
+                    if (startEngineLocked()) emitMessage("已重启") else emitMessage("重启失败")
+                    refreshStatus()
+                } finally {
+                    _coreState.update { it.copy(busy = false) }
+                }
+            }
         }
     }
 
@@ -681,6 +757,7 @@ class CoreRepository(
             try {
                 manualModeOverride = true
                 settingsRepo.setPaused(false)
+                core.clearPauseFlag()
                 val next = settingsRepo.settings.value.copy(mode = mode)
                 settingsRepo.updateSettings(next)
                 if (api.version() != null || core.status()) api.setMode(mode)
@@ -705,54 +782,54 @@ class CoreRepository(
 
     fun applySettings(s: ProxySettings, onComplete: (Boolean) -> Unit = {}) {
         scope.launch {
-            var saved = false
-            try {
-                val prevSettings = settingsRepo.settings.value
-                if (prevSettings.wifiPolicyEnabled != s.wifiPolicyEnabled ||
-                    prevSettings.wifiPolicyMode != s.wifiPolicyMode ||
-                    prevSettings.wifiBlacklist != s.wifiBlacklist ||
-                    prevSettings.wifiWhitelist != s.wifiWhitelist ||
-                    prevSettings.proxyOnNonWifi != s.proxyOnNonWifi
-                ) manualModeOverride = false
-                val running = api.version() != null || core.status()
-                val previous = if (running) core.readConfig() else ""
-                // Without an installed core there is nothing to validate against; settings
-                // must still be savable before the first install.
-                if (!running && !core.binaryExists()) {
-                    settingsRepo.updateSettings(s)
-                    saved = true
-                    emitMessage("设置已保存")
-                    return@launch
-                }
-                // Validate the candidate itself. Persisting first would allow a bad rule
-                // or broken profile to poison the next cold start even after a rollback.
-                val yaml = profileRepo.composeActive(s, ::resolveUids)
-                if (!writeValidated(yaml)) return@launch
-                if (!running) {
-                    settingsRepo.updateSettings(s)
-                    saved = true
-                    emitMessage("设置已保存，启动内核后生效")
-                    return@launch
-                }
-                if (api.reloadConfig(CoreManager.CONFIG)) {
-                    settingsRepo.updateSettings(s)
-                    saved = true
-                    bindPhysicalUplink()
-                    if (settingsRepo.paused.value) api.setMode("direct") else applyCurrentNetworkPolicy()
-                    emitMessage("配置已热重载")
-                    return@launch
-                }
-                // Keep the running and persisted configuration aligned. The new settings
-                // are committed only after a successful hot reload, never merely queued.
-                val recovered = previousConfigRestore(previous) && api.reloadConfig(CoreManager.CONFIG)
-                emitMessage(
-                    if (recovered) "热重载失败，修改未保存；已恢复上一份可用配置"
-                    else "热重载失败，修改未保存；请重启内核后再试"
-                )
-            } finally {
-                onComplete(saved)
-            }
+            val saved = applySettingsSuspend(s)
+            onComplete(saved)
         }
+    }
+
+    suspend fun applySettingsSuspend(s: ProxySettings): Boolean = engineMutex.withLock {
+        val prevSettings = settingsRepo.settings.value
+        if (prevSettings.wifiPolicyEnabled != s.wifiPolicyEnabled ||
+            prevSettings.wifiPolicyMode != s.wifiPolicyMode ||
+            prevSettings.wifiBlacklist != s.wifiBlacklist ||
+            prevSettings.wifiWhitelist != s.wifiWhitelist ||
+            prevSettings.proxyOnNonWifi != s.proxyOnNonWifi ||
+            prevSettings.nonWifiMode != s.nonWifiMode
+        ) manualModeOverride = false
+        val running = api.version() != null || core.status()
+        val previous = if (running) core.readConfig() else ""
+        // Without an installed core there is nothing to validate against; settings
+        // must still be savable before the first install.
+        if (!running && !core.binaryExists()) {
+            settingsRepo.updateSettings(s)
+            emitMessage("设置已保存")
+            return@withLock true
+        }
+        // Validate the candidate itself. Persisting first would allow a bad rule
+        // or broken profile to poison the next cold start even after a rollback.
+        val yaml = profileRepo.composeActive(s, ::resolveUids)
+        if (!writeValidated(yaml)) return@withLock false
+        if (!running) {
+            settingsRepo.updateSettings(s)
+            emitMessage("设置已保存，启动内核后生效")
+            return@withLock true
+        }
+        if (api.reloadConfig(CoreManager.CONFIG)) {
+            settingsRepo.updateSettings(s)
+            bindPhysicalUplink()
+            if (prevSettings.ipv6 != s.ipv6) core.syncIpv6()
+            if (settingsRepo.paused.value) api.setMode("direct") else applyCurrentNetworkPolicy()
+            emitMessage("配置已热重载")
+            return@withLock true
+        }
+        // Keep the running and persisted configuration aligned. The new settings
+        // are committed only after a successful hot reload, never merely queued.
+        val recovered = previousConfigRestore(previous) && api.reloadConfig(CoreManager.CONFIG)
+        emitMessage(
+            if (recovered) "热重载失败，修改未保存；已恢复上一份可用配置"
+            else "热重载失败，修改未保存；请重启内核后再试"
+        )
+        false
     }
 
     fun setBootStart(enabled: Boolean) {
@@ -766,41 +843,44 @@ class CoreRepository(
 
     fun activateProfile(id: String) {
         settingsRepo.setActiveId(id)
-        _coreState.update { it.copy(busy = true) }
         scope.launch {
-            try {
-                val name = settingsRepo.profile(id)?.name ?: ""
-                if (api.version() == null && !core.status()) {
-                    if (startEngine()) emitMessage("已切换到「$name」") else emitMessage("启动失败，请查看日志")
-                    return@launch
-                }
-                val yaml = profileRepo.composeActive(::resolveUids)
-                if (!writeValidated(yaml)) {
-                    emitMessage("切换失败：新配置未通过校验，已保留原配置")
-                    return@launch
-                }
-                val reloaded = api.reloadConfig(CoreManager.CONFIG)
-                delay(600)
-                if (!reloaded) {
-                    expectingStop = true
-                    try { core.stop() } finally { expectingStop = false }
-                    delay(400)
-                    if (!startEngine()) {
-                        emitMessage("切换失败：内核重启失败")
-                        return@launch
+            engineMutex.withLock {
+                _coreState.update { it.copy(busy = true) }
+                try {
+                    val name = settingsRepo.profile(id)?.name ?: ""
+                    if (api.version() == null && !core.status()) {
+                        if (startEngineLocked()) emitMessage("已切换到「$name」") else emitMessage("启动失败，请查看日志")
+                        return@withLock
                     }
+                    val yaml = profileRepo.composeActive(::resolveUids)
+                    if (!writeValidated(yaml)) {
+                        emitMessage("切换失败：新配置未通过校验，已保留原配置")
+                        return@withLock
+                    }
+                    val reloaded = api.reloadConfig(CoreManager.CONFIG)
+                    delay(600)
+                    if (!reloaded) {
+                        expectingStop = true
+                        try { core.stop() } finally { expectingStop = false }
+                        delay(400)
+                        if (!startEngineLocked()) {
+                            emitMessage("切换失败：内核重启失败")
+                            return@withLock
+                        }
+                    }
+                    settingsRepo.setPaused(false)
+                    core.clearPauseFlag()
+                    // Reload path clears interface-name; re-pin it before reporting success.
+                    if (reloaded) bindPhysicalUplink()
+                    val mode = desiredMode()
+                    val modeApplied = api.setMode(mode)
+                    delay(300)
+                    refreshProxies()
+                    if (modeApplied) _coreState.update { it.copy(mode = mode, paused = false) }
+                    emitMessage("已切换到「$name」· ${_proxiesState.value.nodes.size} 个节点")
+                } finally {
+                    _coreState.update { it.copy(busy = false) }
                 }
-                settingsRepo.setPaused(false)
-                // Reload path clears interface-name; re-pin it before reporting success.
-                if (reloaded) bindPhysicalUplink()
-                val mode = desiredMode()
-                val modeApplied = api.setMode(mode)
-                delay(300)
-                refreshProxies()
-                if (modeApplied) _coreState.update { it.copy(mode = mode, paused = false) }
-                emitMessage("已切换到「$name」· ${_proxiesState.value.nodes.size} 个节点")
-            } finally {
-                _coreState.update { it.copy(busy = false) }
             }
         }
     }
@@ -886,11 +966,23 @@ class CoreRepository(
         }
     }
 
+    /** Returns the active main selector group name for third-party or generated configs. */
+    fun activeMainGroupName(): String {
+        val groups = _proxiesState.value.groups
+        groups.firstOrNull { it.name == ConfigComposer.TARGET }?.let { return it.name }
+        groups.firstOrNull { it.type == "Selector" && it.name != "GLOBAL" }?.let { return it.name }
+        val active = settingsRepo.profile(settingsRepo.activeId.value)
+        if (active != null && !active.isMerge && active.content.isNotBlank()) {
+            ConfigComposer.mainTarget(active.content)?.let { return it }
+        }
+        return ConfigComposer.TARGET
+    }
+
     fun speedTestAll() {
         scope.launch {
             if (_proxiesState.value.groups.isEmpty()) refreshProxies()
             val group = _proxiesState.value.groups.firstOrNull { it.name == ConfigComposer.TARGET }
-                ?: _proxiesState.value.groups.firstOrNull { it.type == "Selector" }
+                ?: _proxiesState.value.groups.firstOrNull { it.type == "Selector" && it.name != "GLOBAL" }
             if (group == null) {
                 emitMessage(if (coreReachable()) "还没有可测速的策略组，请先导入订阅" else "内核未启动，请先开启代理")
                 return@launch
@@ -912,7 +1004,7 @@ class CoreRepository(
 
     fun saveCustomRule(rule: com.mihomo.tproxy.model.EffectiveRule, onComplete: (Boolean) -> Unit = {}) {
         val s = settingsRepo.settings.value
-        val line = rule.text
+        val line = rule.storageLine
         val top = s.customRulesTop.lineSequence().filter { it.isNotBlank() && it != line }.toList()
         val bottom = s.customRulesBottom.lineSequence().filter { it.isNotBlank() && it != line }.toList()
         val next = if (rule.position == com.mihomo.tproxy.model.CustomRulePosition.BOTTOM) {
@@ -925,9 +1017,10 @@ class CoreRepository(
 
     fun deleteCustomRule(rule: com.mihomo.tproxy.model.EffectiveRule, onComplete: (Boolean) -> Unit = {}) {
         val s = settingsRepo.settings.value
+        val line = rule.storageLine
         val next = s.copy(
-            customRulesTop = s.customRulesTop.lineSequence().filter { it.isNotBlank() && it != rule.text }.joinToString("\n"),
-            customRulesBottom = s.customRulesBottom.lineSequence().filter { it.isNotBlank() && it != rule.text }.joinToString("\n")
+            customRulesTop = s.customRulesTop.lineSequence().filter { it.isNotBlank() && it != line }.joinToString("\n"),
+            customRulesBottom = s.customRulesBottom.lineSequence().filter { it.isNotBlank() && it != line }.joinToString("\n")
         )
         applySettings(next, onComplete)
     }
@@ -989,7 +1082,6 @@ class CoreRepository(
         job.cancel()
         speedTestJob = null
         _speedTestState.value = SpeedTestState()
-        _coreState.update { it.copy(busy = false) }
         emitMessage("已取消测速")
     }
 
@@ -1039,37 +1131,62 @@ class CoreRepository(
             emitMessage("策略组「$groupName」里没有可测速的节点")
             return@coroutineScope
         }
-        _coreState.update { it.copy(busy = true) }
         _speedTestState.value = SpeedTestState(running = true, groupName = groupName, total = targets.size)
         val delays = java.util.concurrent.ConcurrentHashMap<String, Int>()
+        val pendingNodeUpdates = java.util.concurrent.ConcurrentHashMap<String, Int>()
+        val bestLock = Any()
+        var doneCount = 0
+        var fastestNode = ""
+        var fastestDelay = 0
         val semaphore = Semaphore(SPEED_TEST_CONCURRENCY)
         val startedAt = System.currentTimeMillis()
+
+        fun flushPendingNodes() {
+            if (pendingNodeUpdates.isEmpty()) return
+            val batch = HashMap<String, Int>()
+            val it = pendingNodeUpdates.entries.iterator()
+            while (it.hasNext()) {
+                val entry = it.next()
+                batch[entry.key] = entry.value
+                it.remove()
+            }
+            if (batch.isEmpty()) return
+            _proxiesState.update { st ->
+                st.copy(nodes = st.nodes.map { n ->
+                    val d = batch[n.name]
+                    if (d != null) n.copy(delay = d, alive = d > 0) else n
+                })
+            }
+        }
+
+        val flusher = launch {
+            while (isActive) {
+                delay(150L)
+                flushPendingNodes()
+            }
+        }
         try {
             targets.map { node ->
                 async(Dispatchers.IO) {
                     semaphore.withPermit {
                         val ms = api.delay(node, timeoutMs = SPEED_TEST_TIMEOUT_MS)
                         if (ms > 0) delays[node] = ms
+                        pendingNodeUpdates[node] = if (ms > 0) ms else 0
+                        val progress = synchronized(bestLock) {
+                            doneCount++
+                            if (ms > 0 && (fastestDelay == 0 || ms < fastestDelay)) {
+                                fastestDelay = ms
+                                fastestNode = node
+                            }
+                            Triple(doneCount, fastestNode, fastestDelay)
+                        }
                         _speedTestState.update {
                             it.copy(
-                                done = it.done + 1,
+                                done = progress.first,
                                 alive = delays.size,
-                                fastestNode = delays.minByOrNull { e -> e.value }?.key ?: it.fastestNode,
-                                fastestDelay = delays.minOfOrNull { e -> e.value } ?: it.fastestDelay
+                                fastestNode = progress.second,
+                                fastestDelay = progress.third
                             )
-                        }
-                        if (ms > 0) {
-                            _proxiesState.update { st ->
-                                st.copy(nodes = st.nodes.map { n ->
-                                    if (n.name == node) n.copy(delay = ms, alive = true) else n
-                                })
-                            }
-                        } else {
-                            _proxiesState.update { st ->
-                                st.copy(nodes = st.nodes.map { n ->
-                                    if (n.name == node) n.copy(delay = 0, alive = false) else n
-                                })
-                            }
                         }
                     }
                 }
@@ -1077,7 +1194,8 @@ class CoreRepository(
         } catch (e: kotlinx.coroutines.CancellationException) {
             throw e
         } finally {
-            _coreState.update { it.copy(busy = false) }
+            flusher.cancel()
+            flushPendingNodes()
         }
         if (!isActive) return@coroutineScope
         val best = delays.minByOrNull { it.value }
@@ -1096,13 +1214,37 @@ class CoreRepository(
             return@coroutineScope
         }
         if (autoSelectBest) {
-            api.select(groupName, best.key)
-            delay(200)
-            refreshProxies()
-            emitMessage("已自动选择最快节点：${best.key} · ${best.value}ms")
+            val selected = selectBestInGroup(groupName, best.key)
+            if (selected) {
+                delay(200)
+                refreshProxies()
+                emitMessage("已自动选择最快节点：${best.key} · ${best.value}ms")
+            } else {
+                emitMessage("测速完成：最快 ${best.key} · ${best.value}ms（当前策略组无法直接切换）")
+            }
         } else {
             emitMessage("测速完成：${delays.size}/${targets.size} 可用 · 最快 ${best.value}ms")
         }
+    }
+
+    /** Selects [leafNode] directly in [groupName] or via its containing child group when nested. */
+    private fun selectBestInGroup(groupName: String, leafNode: String): Boolean {
+        val groups = _proxiesState.value.groups.associateBy { it.name }
+        val group = groups[groupName] ?: return api.select(groupName, leafNode)
+        if (leafNode in group.nodes) {
+            return api.select(groupName, leafNode)
+        }
+        for (member in group.nodes) {
+            val child = groups[member] ?: continue
+            if (leafNode in child.nodes) {
+                return if (child.type == "Selector") {
+                    api.select(child.name, leafNode) && api.select(groupName, child.name)
+                } else {
+                    api.select(groupName, child.name)
+                }
+            }
+        }
+        return false
     }
 
     fun testSingleNode(nodeName: String) {
@@ -1308,44 +1450,54 @@ class CoreRepository(
         val version = _updateState.value.coreUpdateVersion
         if (url.isBlank() || version.isBlank()) return
         scope.launch {
-            _updateState.update { it.copy(updatingCore = true, coreUpdateProgress = 0) }
-            try {
-                val gz = CoreUpdater.download(url, _coreState.value.coreRunning, _updateState.value.coreUpdateSize, onProgress = { p ->
-                    _updateState.update { it.copy(coreUpdateProgress = p) }
-                })
-                if (gz == null) {
-                    emitMessage("下载失败，请检查网络或先开启代理")
-                    return@launch
-                }
-                emitMessage("正在安装 $version")
-                if (!core.installBinaryGz(gz, version)) {
-                    emitMessage("安装失败（写入内核失败）")
-                    return@launch
-                }
-                expectingStop = true
-                val stopped = try { stopEngineAndWait() } finally { expectingStop = false }
-                if (!stopped) {
-                    core.restoreBackup()
-                    emitMessage("旧内核未能停止，已恢复原内核；本次更新未生效")
-                    return@launch
-                }
-                val expected = version.removePrefix("v")
-                if (startEngine() && core.binaryVersion() == expected) {
-                    core.clearBackup()
-                    _updateState.update { it.copy(coreUpdateVersion = "", coreUpdateUrl = "", coreUpdateSize = 0L) }
-                    emitMessage("内核已更新到 $version")
-                } else if (core.restoreBackup()) {
-                    emitMessage("新内核启动失败，正在回滚…")
-                    if (stopEngineAndWait() && startEngine()) {
-                        emitMessage("已回滚到上一个可用内核")
-                    } else {
-                        emitMessage("回滚后仍启动失败，请在设置里重新安装内核")
+            engineMutex.withLock {
+                _updateState.update { it.copy(updatingCore = true, coreUpdateProgress = 0) }
+                val gzFile = core.createUpdateStagingFile()
+                try {
+                    val downloaded = CoreUpdater.downloadToFile(
+                        url = url,
+                        dest = gzFile,
+                        useProxy = _coreState.value.coreRunning,
+                        expectedSize = _updateState.value.coreUpdateSize,
+                        onProgress = { p -> _updateState.update { it.copy(coreUpdateProgress = p) } }
+                    )
+                    if (!downloaded) {
+                        emitMessage("下载失败，请检查网络或先开启代理")
+                        return@withLock
                     }
-                } else {
-                    emitMessage("新内核启动失败且没有可回滚版本，请查看日志")
+                    emitMessage("正在安装 $version")
+                    if (!core.installBinaryGzFile(gzFile, version)) {
+                        emitMessage("安装失败（校验或写入内核失败）")
+                        return@withLock
+                    }
+                    expectingStop = true
+                    val stopped = try { stopEngineAndWait() } finally { expectingStop = false }
+                    if (!stopped) {
+                        core.restoreBackup()
+                        emitMessage("旧内核未能停止，已恢复原内核；本次更新未生效")
+                        return@withLock
+                    }
+                    val expected = version.removePrefix("v")
+                    if (startEngineLocked() && core.binaryVersion() == expected) {
+                        core.clearBackup()
+                        _updateState.update { it.copy(coreUpdateVersion = "", coreUpdateUrl = "", coreUpdateSize = 0L) }
+                        emitMessage("内核已更新到 $version")
+                    } else if (core.restoreBackup()) {
+                        emitMessage("新内核启动失败，正在回滚…")
+                        expectingStop = true
+                        val rollbackStopped = try { stopEngineAndWait() } finally { expectingStop = false }
+                        if (rollbackStopped && startEngineLocked()) {
+                            emitMessage("已回滚到上一个可用内核")
+                        } else {
+                            emitMessage("回滚后仍启动失败，请在设置里重新安装内核")
+                        }
+                    } else {
+                        emitMessage("新内核启动失败且没有可回滚版本，请查看日志")
+                    }
+                } finally {
+                    gzFile.delete()
+                    _updateState.update { it.copy(updatingCore = false) }
                 }
-            } finally {
-                _updateState.update { it.copy(updatingCore = false) }
             }
         }
     }
@@ -1365,60 +1517,58 @@ class CoreRepository(
         }
         emitMessage("正在检查更新…")
         scope.launch {
-            _coreState.update { it.copy(busy = true) }
-            try {
-                val current = BuildConfig.VERSION_NAME
-                val rel = CoreUpdater.latestRelease("De4869/tunclash", true)
-                    ?: CoreUpdater.latestRelease("De4869/tunclash", false)
-                if (rel != null) {
-                    val latest = rel.tag.trim().removePrefix("v")
-                    lastAppUpdateCheck = System.currentTimeMillis() to if (latest == current) "" else latest
-                    if (latest == current) {
-                        _updateState.update {
-                            it.copy(appUpdateChecked = true, appUpdateLatest = current, appUpdateVersion = "", appUpdateError = "")
-                        }
-                        emitMessage("已是最新版本 v$current")
-                    } else {
-                        _updateState.update {
-                            it.copy(
-                                appUpdateChecked = true,
-                                appUpdateLatest = "",
-                                appUpdateVersion = latest,
-                                appUpdateNotes = rel.notes,
-                                appUpdateUrl = rel.apkUrl,
-                                appUpdateError = ""
-                            )
-                        }
+            val current = BuildConfig.VERSION_NAME
+            val rel = CoreUpdater.latestRelease("De4869/tunclash", true)
+                ?: CoreUpdater.latestRelease("De4869/tunclash", false)
+            if (rel != null) {
+                val latest = rel.tag.trim().removePrefix("v")
+                val hasNewer = CoreUpdater.isNewer(latest, current)
+                lastAppUpdateCheck = System.currentTimeMillis() to if (hasNewer) latest else ""
+                if (!hasNewer) {
+                    _updateState.update {
+                        it.copy(appUpdateChecked = true, appUpdateLatest = current, appUpdateVersion = "", appUpdateError = "")
                     }
-                    return@launch
-                }
-                val tag = CoreUpdater.tagFromRedirect("De4869/tunclash", true)
-                    ?: CoreUpdater.tagFromRedirect("De4869/tunclash", false)
-                if (tag != null) {
-                    val latest = tag.trim().removePrefix("v")
-                    if (latest == current) {
-                        _updateState.update {
-                            it.copy(appUpdateChecked = true, appUpdateLatest = current, appUpdateVersion = "", appUpdateError = "")
-                        }
-                        emitMessage("已是最新版本 v$current")
-                    } else {
-                        _updateState.update {
-                            it.copy(
-                                appUpdateChecked = true,
-                                appUpdateLatest = "",
-                                appUpdateVersion = latest,
-                                appUpdateNotes = "",
-                                appUpdateUrl = "",
-                                appUpdateError = ""
-                            )
-                        }
-                    }
+                    emitMessage("已是最新版本 v$current")
                 } else {
-                    _updateState.update { it.copy(appUpdateChecked = true, appUpdateError = "检查失败，请检查网络") }
-                    emitMessage("检查更新失败，请检查网络后重试")
+                    _updateState.update {
+                        it.copy(
+                            appUpdateChecked = true,
+                            appUpdateLatest = "",
+                            appUpdateVersion = latest,
+                            appUpdateNotes = rel.notes,
+                            appUpdateUrl = rel.apkUrl,
+                            appUpdateError = ""
+                        )
+                    }
                 }
-            } finally {
-                _coreState.update { it.copy(busy = false) }
+                return@launch
+            }
+            val tag = CoreUpdater.tagFromRedirect("De4869/tunclash", true)
+                ?: CoreUpdater.tagFromRedirect("De4869/tunclash", false)
+            if (tag != null) {
+                val latest = tag.trim().removePrefix("v")
+                val hasNewer = CoreUpdater.isNewer(latest, current)
+                lastAppUpdateCheck = System.currentTimeMillis() to if (hasNewer) latest else ""
+                if (!hasNewer) {
+                    _updateState.update {
+                        it.copy(appUpdateChecked = true, appUpdateLatest = current, appUpdateVersion = "", appUpdateError = "")
+                    }
+                    emitMessage("已是最新版本 v$current")
+                } else {
+                    _updateState.update {
+                        it.copy(
+                            appUpdateChecked = true,
+                            appUpdateLatest = "",
+                            appUpdateVersion = latest,
+                            appUpdateNotes = "",
+                            appUpdateUrl = "",
+                            appUpdateError = ""
+                        )
+                    }
+                }
+            } else {
+                _updateState.update { it.copy(appUpdateChecked = true, appUpdateError = "检查失败，请检查网络") }
+                emitMessage("检查更新失败，请检查网络后重试")
             }
         }
     }

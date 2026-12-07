@@ -138,9 +138,11 @@ data class EffectiveRule(
     val sourceName: String = "",
     val position: CustomRulePosition? = null,
     val valid: Boolean = true,
-    val validationMessage: String = ""
+    val validationMessage: String = "",
+    val rawText: String = ""
 ) {
     val text: String get() = listOf(type, payload, proxy).filter { it.isNotBlank() }.joinToString(",")
+    val storageLine: String get() = rawText.ifBlank { text }
     val searchable: String get() = "$text $sourceName"
 }
 

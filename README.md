@@ -30,7 +30,7 @@
 | **内核更新** | 「设置 → 检查更新」查询 GitHub 最新 release（走当前代理），发现新版本可一键下载 .gz、替换二进制并自动重启；重启 App 不会把内核降级回内置版本 |
 | **不重启开关** | 大按钮暂停/恢复代理只改 mihomo 运行模式（`PATCH /configs`），内核不退出、连接不断 |
 | **热重载** | 换订阅、改 DNS、改分流、改分应用名单 → 写配置后 `PUT /configs` 热加载，同样不重启进程 |
-| **场景策略** | 按 Wi-Fi 名称（SSID）自动切换：黑名单命中走直连、白名单命中走代理；非 Wi-Fi 可选全局代理或直连，未知网络保持默认模式 |
+| **场景策略** | 按 Wi-Fi 名称（SSID）自动切换：黑名单命中走直连、白名单命中走代理；非 Wi-Fi 支持规则模式、全局代理或直连，未知网络保持默认模式 |
 | **自动化** | 需在设置里开启「允许外部控制」后，可用 `tunclash://start/stop/pause/resume/switch?mode=` 深链与 `am broadcast -a com.mihomo.tproxy.action.AUTOMATION` 广播，方便 Tasker / MacroDroid 等工具联动（默认关闭，防止第三方应用操控代理） |
 | **连接管理** | 实时连接按应用/UID/进程筛选，可一键把应用加入代理名单、把域名加进自定义规则 |
 | **规则中心** | 查看内核当前生效规则、来源与匹配顺序，自定义规则可置顶/置底/删除，改完先校验再热重载 |
@@ -75,13 +75,13 @@
 
 | 文件 | 用途 |
 |---|---|
-| `TunClash-v1.2.9.apk` | App（控制面板 + 一键装内核） |
-| `TunClash-Module-v1.2.9.zip` | KernelSU / Magisk 模块（可脱离 App） |
+| `TunClash-v1.6.1.apk` | App（控制面板 + 一键装内核） |
+| `TunClash-Module-v1.6.1.zip` | KernelSU / Magisk 模块（可脱离 App） |
 
 ### 3.2 只装 App（推荐）
 
 ```bash
-adb install -r TunClash-v1.2.9.apk
+adb install -r TunClash-v1.6.1.apk
 ```
 
 1. 打开 App，KernelSU 会弹出 Root 授权 → **允许**（勾选记住）。
@@ -92,8 +92,8 @@ adb install -r TunClash-v1.2.9.apk
 ### 3.3 模块（可选）
 
 ```bash
-adb push TunClash-Module-v1.2.9.zip /data/local/tmp/
-adb shell su -c "ksud module install /data/local/tmp/TunClash-Module-v1.2.9.zip"
+adb push TunClash-Module-v1.6.1.zip /data/local/tmp/
+adb shell su -c "ksud module install /data/local/tmp/TunClash-Module-v1.6.1.zip"
 ```
 
 模块只负责：装内核/geo/控制脚本 + 开机按 `/data/adb/mihomo_tproxy/auto_start` 标志启动内核。
@@ -113,9 +113,9 @@ App 仍然是控制面板；两者共用同一套运行时目录。
 
 - **大圆环**：启动/暂停代理。暂停时内核仍在运行（状态 "已暂停"），网络立即恢复直连；再点恢复，秒切回。
 - **首页模式条**：规则 / 全局 / 直连，点击即生效（`PATCH /configs`，不重启）。
-- **节点页**：「全部测速」并发测所有节点并自动切到最快的；也可直接点选任意节点。
+- **节点页**：「全部测速」并发测当前策略组的所有叶子节点（保留你已选节点，不擅自切走）；首页「一键测速」会自动切到最快节点；点击任意节点延迟徽章可单测。
 - **订阅页**：「整合全部节点」把现有所有订阅合并成一份去重、按地区分组的新配置（会新增"聚合节点"配置并启用）。
-- **设置 → 分应用代理**：黑名单=选中的应用直连；白名单=只有选中的应用走代理。走的是 `PROCESS-NAME` 规则，改完热重载。
+- **设置 → 分应用代理**：黑名单=选中的应用直连；白名单=只有选中的应用走代理。通过 TUN 层的 `include-uid` / `exclude-uid` 生效，改完热重载。
 - **设置 → 广告拦截**：加入 `GEOSITE,category-ads-all,REJECT` 规则。
 - **首页 → 检测**：一键测 10 个常用平台（走当前节点，超时 6 秒），结果直接显示每个平台是否可用和延迟。
 - **设置 → 开机自启**：写入 `/data/adb/service.d/99-mihomo-tproxy.sh`，等默认路由就绪后再拉起内核，失败会自动重试。

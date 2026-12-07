@@ -3,7 +3,7 @@ package com.mihomo.tproxy.ui
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -13,7 +13,11 @@ import androidx.compose.material.icons.automirrored.rounded.Rule
 import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -33,6 +37,10 @@ fun RulesScreen(vm: RulesViewModel, onBack: () -> Unit) {
     val state by vm.state.collectAsStateWithLifecycle()
     val cs = MaterialTheme.colorScheme
     val status = LocalStatusColors.current
+    var showAddDialog by remember { mutableStateOf(false) }
+
+    LaunchedEffect(Unit) { vm.refresh() }
+
     Column(Modifier.fillMaxSize().padding(horizontal = 20.dp)) {
         Spacer(Modifier.height(10.dp))
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -43,6 +51,10 @@ fun RulesScreen(vm: RulesViewModel, onBack: () -> Unit) {
                 Text("${state.rules.size} 条最终规则 · ${state.customCount} 条自定义",
                     style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
             }
+            FilledTonalIconButton(onClick = { showAddDialog = true }) {
+                Icon(Icons.Rounded.Add, "新增自定义规则", Modifier.size(20.dp))
+            }
+            Spacer(Modifier.width(6.dp))
             FilledTonalIconButton(onClick = vm::refresh) {
                 Icon(Icons.Rounded.Refresh, "刷新最终规则", Modifier.size(20.dp))
             }
@@ -90,12 +102,83 @@ fun RulesScreen(vm: RulesViewModel, onBack: () -> Unit) {
         } else {
             LazyColumn(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(7.dp),
                 contentPadding = PaddingValues(bottom = 28.dp)) {
-                items(state.filteredRules, key = { "${it.origin}:${it.text}:${it.position}" }) { rule ->
+                itemsIndexed(state.filteredRules, key = { index, rule -> "$index:${rule.origin}:${rule.text}" }) { _, rule ->
                     RuleRow(rule, onMove = { vm.moveCustomRule(rule, it) }, onDelete = { vm.deleteCustomRule(rule) })
                 }
             }
         }
     }
+    if (showAddDialog) {
+        AddCustomRuleDialog(
+            defaultProxy = vm.defaultProxyTarget(),
+            onDismiss = { showAddDialog = false },
+            onAdd = { type, payload, proxy, pos ->
+                showAddDialog = false
+                vm.addCustomRule(type, payload, proxy, pos)
+            }
+        )
+    }
+}
+
+@Composable
+private fun AddCustomRuleDialog(
+    defaultProxy: String,
+    onDismiss: () -> Unit,
+    onAdd: (type: String, payload: String, proxy: String, position: CustomRulePosition) -> Unit
+) {
+    var ruleType by remember { mutableStateOf("DOMAIN-SUFFIX") }
+    var payload by remember { mutableStateOf("") }
+    var target by remember { mutableStateOf(defaultProxy) }
+    var position by remember { mutableStateOf(CustomRulePosition.TOP) }
+    val types = remember { listOf("DOMAIN-SUFFIX", "DOMAIN", "DOMAIN-KEYWORD", "IP-CIDR") }
+    val targets = remember(defaultProxy) {
+        listOf(defaultProxy to "走代理", "DIRECT" to "直连", "REJECT" to "拒绝")
+    }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("新增自定义规则") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    types.forEach { t ->
+                        FilterChip(selected = ruleType == t, onClick = { ruleType = t }, label = { Text(t) })
+                    }
+                }
+                OutlinedTextField(
+                    value = payload,
+                    onValueChange = { payload = it },
+                    modifier = Modifier.fillMaxWidth(),
+                    singleLine = true,
+                    label = { Text(if (ruleType == "IP-CIDR") "IP 段（如 1.2.3.0/24）" else "域名或关键词（如 example.com）") },
+                    shape = RoundedCornerShape(14.dp)
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    targets.forEach { (value, label) ->
+                        FilterChip(selected = target == value, onClick = { target = value }, label = { Text(label) })
+                    }
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    FilterChip(
+                        selected = position == CustomRulePosition.TOP,
+                        onClick = { position = CustomRulePosition.TOP },
+                        label = { Text("置顶（优先匹配）") }
+                    )
+                    FilterChip(
+                        selected = position == CustomRulePosition.BOTTOM,
+                        onClick = { position = CustomRulePosition.BOTTOM },
+                        label = { Text("置底（兜底前）") }
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = { onAdd(ruleType, payload, target, position) },
+                enabled = payload.isNotBlank()
+            ) { Text("保存") }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("取消") } }
+    )
 }
 
 @Composable

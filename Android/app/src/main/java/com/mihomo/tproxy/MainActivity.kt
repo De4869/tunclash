@@ -355,7 +355,8 @@ fun AppRoot(
                                     onOpenApps = { navController.navigate(Routes.APPS) },
                                     onOpenLogs = { navController.navigate(Routes.LOGS) },
                                     onOpenConnections = { navController.navigate(Routes.CONNECTIONS) },
-                                    onOpenDiagnostics = { navController.navigate(Routes.DIAGNOSTICS) }
+                                    onOpenDiagnostics = { navController.navigate(Routes.DIAGNOSTICS) },
+                                    onOpenRules = { navController.navigate(Routes.RULES) }
                                 )
                             }
                             composable(
@@ -385,7 +386,13 @@ fun AppRoot(
                             ) {
                                 AppsScreen(vm = settingsVm, onBack = { navController.popBackStack() })
                             }
-                            composable(route = Routes.RULES) {
+                            composable(
+                                route = Routes.RULES,
+                                enterTransition = { slideInHorizontally(subEnterSpring) { (it * 0.24f).toInt() } + fadeIn(tween(220, easing = FastOutSlowInEasing)) },
+                                exitTransition = { slideOutHorizontally(subEnterSpring) { -(it * 0.08f).toInt() } + fadeOut(tween(160)) },
+                                popEnterTransition = { slideInHorizontally(subEnterSpring) { -(it * 0.12f).toInt() } + fadeIn(tween(220)) },
+                                popExitTransition = { slideOutHorizontally(subEnterSpring) { (it * 0.25f).toInt() } + fadeOut(tween(180)) }
+                            ) {
                                 RulesScreen(vm = rulesVm, onBack = { navController.popBackStack() })
                             }
                             composable(

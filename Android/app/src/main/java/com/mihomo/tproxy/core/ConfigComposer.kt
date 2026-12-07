@@ -231,9 +231,14 @@ object ConfigComposer {
         "DOMAIN,dl.google.com,$target"
     )
 
-    private fun rulesFor(s: ProxySettings, target: String, includeDirect: Boolean = true): List<String> {
+    private fun rulesFor(
+        s: ProxySettings,
+        target: String,
+        includeDirect: Boolean = true,
+        knownGroups: Set<String>? = null
+    ): List<String> {
         val rules = mutableListOf<String>()
-        rules += customRules(s.customRulesTop)
+        rules += customRules(s.customRulesTop, target, knownGroups)
         rules += playCdnRules(target)
         rules += adProviderRules(s)
         rules += adRules(s)
@@ -253,11 +258,11 @@ object ConfigComposer {
         }
         when (s.rulePreset) {
             "global" -> {
-                rules += customRules(s.customRulesBottom)
+                rules += customRules(s.customRulesBottom, target, knownGroups)
                 rules += "MATCH," + target
             }
             "direct" -> {
-                rules += customRules(s.customRulesBottom)
+                rules += customRules(s.customRulesBottom, target, knownGroups)
                 rules += "MATCH,DIRECT"
             }
             else -> {
@@ -295,16 +300,16 @@ object ConfigComposer {
                 rules += "DOMAIN-SUFFIX,cn,DIRECT"
                 rules += "GEOSITE,cn,DIRECT"
                 rules += "GEOIP,CN,DIRECT"
-                rules += customRules(s.customRulesBottom)
+                rules += customRules(s.customRulesBottom, target, knownGroups)
                 rules += "MATCH," + target
             }
         }
         return rules
     }
 
-    private fun rulesBlock(s: ProxySettings, target: String): String {
+    private fun rulesBlock(s: ProxySettings, target: String, knownGroups: Set<String>? = null): String {
         val b = StringBuilder("rules:\n")
-        rulesFor(s, target).forEach { b.append("  - ").append(it).append("\n") }
+        rulesFor(s, target, knownGroups = knownGroups).forEach { b.append("  - ").append(it).append("\n") }
         return b.toString()
     }
 
@@ -444,8 +449,51 @@ object ConfigComposer {
         return b.toString()
     }
 
-    private fun customRules(raw: String): List<String> = raw.lineSequence()
-        .map { it.trim() }.filter { it.isNotBlank() }.toList()
+    private val BUILTIN_POLICIES = setOf("DIRECT", "REJECT", "REJECT-DROP", "PASS", "COMPATIBLE")
+
+    private fun groupNamesIn(yaml: String): Set<String> {
+        val section = yaml.substringAfter("proxy-groups:", "")
+        if (section.isBlank()) return emptySet()
+        val end = Regex("""(?m)^[A-Za-z0-9_-]+:""").find(section)?.range?.first ?: section.length
+        val body = section.substring(0, end)
+        return Regex("""(?m)^\s*-\s*(?:\{\s*)?name:\s*([^,\n}]+)""")
+            .findAll(body)
+            .map { Yaml.unquote(it.groupValues[1].substringBefore(" #").trim()) }
+            .filter { it.isNotBlank() }
+            .toSet()
+    }
+
+    private fun customRules(
+        raw: String,
+        fallbackTarget: String? = null,
+        knownGroups: Set<String>? = null
+    ): List<String> = raw.lineSequence()
+        .map { it.trim() }
+        .filter { it.isNotBlank() }
+        .map { line -> remapMissingRuleTarget(line, fallbackTarget, knownGroups) }
+        .toList()
+
+    /**
+     * Prevents saved custom rules from breaking validation when switching between
+     * profiles that use different main selector group names (e.g. "Proxy" vs "🚀 节点选择").
+     */
+    private fun remapMissingRuleTarget(
+        line: String,
+        fallbackTarget: String?,
+        knownGroups: Set<String>?
+    ): String {
+        if (fallbackTarget.isNullOrBlank() || knownGroups.isNullOrEmpty()) return line
+        val parts = line.split(',')
+        if (parts.size < 3) return line
+        val type = parts[0].trim()
+        if (type.equals("MATCH", ignoreCase = true)) return line
+        val policy = parts[2].trim()
+        if (policy.isBlank() || policy.uppercase() in BUILTIN_POLICIES || policy in knownGroups) return line
+        return buildString {
+            append(parts[0]).append(',').append(parts[1]).append(',').append(fallbackTarget)
+            for (i in 3 until parts.size) append(',').append(parts[i])
+        }
+    }
 
     // ---------------------------------------------------------------- public
 
@@ -460,9 +508,11 @@ object ConfigComposer {
         }
         b.append("proxies:\n")
         nodes.forEach { b.append(it.block).append("\n") }
-        b.append(groupsFor(nodes, s))
+        val groupsYaml = groupsFor(nodes, s)
+        b.append(groupsYaml)
         if (s.adBlock && s.adSources.isNotEmpty()) b.append(providerBlock(s))
-        b.append(rulesBlock(s, TARGET))
+        val knownGroups = groupNamesIn(groupsYaml) + nodes.map { it.name }
+        b.append(rulesBlock(s, TARGET, knownGroups))
         return b.toString()
     }
 
@@ -478,9 +528,11 @@ object ConfigComposer {
             // Provider-only configs still need the same managed rule pipeline. Keeping
             // the original nodes/providers does not make custom or ad rules optional.
             var stripped = withProviders(Yaml.stripManaged(text).trim(), s)
-            val top = customRules(s.customRulesTop) + adProviderRules(s) + adRules(s)
+            val target = mainTarget(stripped)
+            val knownGroups = groupNamesIn(stripped)
+            val top = customRules(s.customRulesTop, target, knownGroups) + adProviderRules(s) + adRules(s)
             if (top.isNotEmpty()) stripped = Yaml.insertRules(stripped, top)
-            val bottom = customRules(s.customRulesBottom)
+            val bottom = customRules(s.customRulesBottom, target, knownGroups)
             if (bottom.isNotEmpty()) stripped = Yaml.appendRules(stripped, bottom)
             return header(s) + "\n" + stripped + "\n"
         }
@@ -493,6 +545,7 @@ object ConfigComposer {
         var stripped = withProviders(Yaml.stripManaged(text).trim(), s)
         val smart = mutableListOf<String>()
         val target = mainTarget(stripped)
+        val knownGroups = groupNamesIn(stripped) + nodes.map { it.name }
         val playCdn = if (target != null) playCdnRules(target) else emptyList()
         if (target != null) {
             smart += "DOMAIN-SUFFIX,clientservices.googleapis.com," + target
@@ -504,9 +557,9 @@ object ConfigComposer {
                 smart += "GEOSITE,cn,DIRECT"
             }
         }
-        val extraRules = customRules(s.customRulesTop) + playCdn + adProviderRules(s) + adRules(s) + smart
+        val extraRules = customRules(s.customRulesTop, target, knownGroups) + playCdn + adProviderRules(s) + adRules(s) + smart
         if (extraRules.isNotEmpty()) stripped = Yaml.insertRules(stripped, extraRules)
-        val bottom = customRules(s.customRulesBottom)
+        val bottom = customRules(s.customRulesBottom, target, knownGroups)
         if (bottom.isNotEmpty()) stripped = Yaml.appendRules(stripped, bottom)
         return header(s) + "\n" + stripped + "\n"
     }

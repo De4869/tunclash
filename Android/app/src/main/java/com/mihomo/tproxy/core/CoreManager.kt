@@ -3,6 +3,7 @@ package com.mihomo.tproxy.core
 import android.content.Context
 import com.mihomo.tproxy.model.ProxySettings
 import java.io.File
+import java.io.InputStream
 import java.util.zip.GZIPInputStream
 
 /**
@@ -100,55 +101,85 @@ class CoreManager(private val ctx: Context) {
         return digest.joinToString("") { "%02x".format(it) }
     }
 
+    /** Staging file path for streaming a downloaded core .gz archive without heap spikes. */
+    fun createUpdateStagingFile(): File = File(stage, "core.download.gz")
+
     /**
      * Replaces the core from a downloaded .gz asset. The candidate is executed
      * from a staging path before the atomic rename, so validation and I/O
      * failures leave the installed core untouched.
      */
-    fun installBinaryGz(gz: ByteArray, version: String): Boolean {
+    fun installBinaryGz(gz: ByteArray, version: String): Boolean =
+        installBinaryGzStream(gz.inputStream(), version)
+
+    /** Streaming variant of [installBinaryGz] that avoids loading the full .gz into heap. */
+    fun installBinaryGzFile(gzFile: File, version: String): Boolean = runCatching {
+        gzFile.inputStream().use { installBinaryGzStream(it, version) }
+    }.getOrDefault(false)
+
+    private fun installBinaryGzStream(gzStream: InputStream, version: String): Boolean {
         val candidate = File(stage, "core.update")
-        val raw = runCatching {
-            GZIPInputStream(gz.inputStream()).use { input ->
-                candidate.outputStream().use { output -> input.copyTo(output) }
+        try {
+            val extracted = runCatching {
+                GZIPInputStream(gzStream).use { input ->
+                    candidate.outputStream().use { output -> input.copyTo(output) }
+                }
+                true
+            }.getOrDefault(false)
+            if (!extracted || candidate.length() < 1_000_000L) return false
+            val header = readElfHeader(candidate) ?: return false
+            if (!isElf64Arm64(header)) return false
+            val staged = BIN + ".new"
+            val expected = version.trim().removePrefix("v")
+            val real = runCatching {
+                if (!pushFile(candidate, staged, 0b111101101)) return@runCatching null
+                val out = RootShell.exec("'$staged' -v 2>/dev/null", 20)
+                if (!out.ok) return@runCatching null
+                VERSION_RE.find(out.out)?.groupValues?.get(1)
+            }.getOrNull()
+            if (real == null || (expected.isNotBlank() && real != expected)) {
+                RootShell.exec("rm -f '$staged'", 8)
+                return false
             }
-            candidate.readBytes()
-        }.getOrNull() ?: return false
-        if (!isElf64Arm64(raw)) return false
-        val staged = BIN + ".new"
-        val expected = version.trim().removePrefix("v")
-        val real = runCatching {
-            if (!pushFile(candidate, staged, 0b111101101)) return@runCatching null
-            val out = RootShell.exec("'$staged' -v 2>/dev/null", 20)
-            if (!out.ok) return@runCatching null
-            VERSION_RE.find(out.out)?.groupValues?.get(1)
-        }.getOrNull()
-        if (real == null || (expected.isNotBlank() && real != expected)) {
-            RootShell.exec("rm -f '$staged'", 8)
-            return false
+            // A failed backup must not consume the only known-good rollback slot.
+            if (binaryExists() && !backupInstalledCore()) {
+                RootShell.exec("rm -f '$staged'", 8)
+                return false
+            }
+            val installed = RootShell.exec("mv -f '$staged' '$BIN' && echo ok", 30)
+            if (!installed.ok || !installed.out.contains("ok") || binaryVersion() != real) {
+                RootShell.exec("rm -f '$staged'", 8)
+                // mv may already have replaced the installed file; never leave a
+                // mismatched binary behind merely because a later check failed.
+                if (hasBackup()) restoreBackup()
+                return false
+            }
+            val saved = RootShell.exec(
+                "printf '%s' '" + real + "' > '" + DIR + "/.version.new' && " +
+                    "mv -f '" + DIR + "/.version.new' '" + DIR + "/.version' && echo ok", 8
+            )
+            if (!saved.ok || !saved.out.contains("ok")) {
+                if (hasBackup()) restoreBackup()
+                return false
+            }
+            return true
+        } finally {
+            candidate.delete()
         }
-        // A failed backup must not consume the only known-good rollback slot.
-        if (binaryExists() && !backupInstalledCore()) {
-            RootShell.exec("rm -f '$staged'", 8)
-            return false
-        }
-        val installed = RootShell.exec("mv -f '$staged' '$BIN' && echo ok", 30)
-        if (!installed.ok || !installed.out.contains("ok") || binaryVersion() != real) {
-            RootShell.exec("rm -f '$staged'", 8)
-            // mv may already have replaced the installed file; never leave a
-            // mismatched binary behind merely because a later check failed.
-            if (hasBackup()) restoreBackup()
-            return false
-        }
-        val saved = RootShell.exec(
-            "printf '%s' '" + real + "' > '" + DIR + "/.version.new' && " +
-                "mv -f '" + DIR + "/.version.new' '" + DIR + "/.version' && echo ok", 8
-        )
-        if (!saved.ok || !saved.out.contains("ok")) {
-            if (hasBackup()) restoreBackup()
-            return false
-        }
-        return true
     }
+
+    private fun readElfHeader(file: File): ByteArray? = runCatching {
+        val buf = ByteArray(64)
+        var offset = 0
+        file.inputStream().use { input ->
+            while (offset < buf.size) {
+                val n = input.read(buf, offset, buf.size - offset)
+                if (n <= 0) break
+                offset += n
+            }
+        }
+        if (offset >= 64) buf else null
+    }.getOrNull()
 
     internal fun isElf64Arm64(raw: ByteArray): Boolean {
         if (raw.size < 64) return false
@@ -294,6 +325,23 @@ class CoreManager(private val ctx: Context) {
     }
 
     /**
+     * Reads the shared pause flag written by either the App or KernelSU WebUI.
+     * Returns null if root shell could not be queried so callers can preserve local state.
+     */
+    fun pauseFlagState(): Boolean? {
+        val r = RootShell.exec("if [ -f $DIR/run/paused ]; then echo yes; else echo no; fi", 6)
+        if (!r.ok) return null
+        return when (r.out.trim()) {
+            "yes" -> true
+            "no" -> false
+            else -> null
+        }
+    }
+
+    /** Re-applies the TUN-scoped IPv6 ip6tables rule after a live config hot reload. */
+    fun syncIpv6(): Boolean = RootShell.exec("sh $CTL sync_ipv6", 12).ok
+
+    /**
      * Restores direct networking when no core is running but policy routing/TUN state
      * from a previous run is still installed. A crashed core leaves rules that drop
      * every packet, which looks exactly like "the phone has no network".
@@ -317,24 +365,32 @@ class CoreManager(private val ctx: Context) {
      */
     private fun pushAssetGz(name: String, dest: String, mode: Int): Boolean {
         val tmp = File(stage, "core.tmp")
-        return runCatching {
-            val gz = runCatching { ctx.assets.open("$name.gz") }.getOrNull()
-            if (gz != null) {
-                GZIPInputStream(gz).use { input -> tmp.outputStream().use { input.copyTo(it) } }
-            } else {
-                ctx.assets.open(name).use { input -> tmp.outputStream().use { input.copyTo(it) } }
-            }
-            if (tmp.length() < 1_000_000) return@runCatching false
-            pushFile(tmp, dest, mode)
-        }.getOrDefault(false)
+        return try {
+            runCatching {
+                val gz = runCatching { ctx.assets.open("$name.gz") }.getOrNull()
+                if (gz != null) {
+                    GZIPInputStream(gz).use { input -> tmp.outputStream().use { input.copyTo(it) } }
+                } else {
+                    ctx.assets.open(name).use { input -> tmp.outputStream().use { input.copyTo(it) } }
+                }
+                if (tmp.length() < 1_000_000) return@runCatching false
+                pushFile(tmp, dest, mode)
+            }.getOrDefault(false)
+        } finally {
+            tmp.delete()
+        }
     }
 
     private fun pushAssetRaw(asset: String, dest: String, mode: Int): Boolean {
         val tmp = File(stage, File(asset).name)
-        return runCatching {
-            ctx.assets.open(asset).use { input -> tmp.outputStream().use { input.copyTo(it) } }
-            pushFile(tmp, dest, mode)
-        }.getOrDefault(false)
+        return try {
+            runCatching {
+                ctx.assets.open(asset).use { input -> tmp.outputStream().use { input.copyTo(it) } }
+                pushFile(tmp, dest, mode)
+            }.getOrDefault(false)
+        } finally {
+            tmp.delete()
+        }
     }
 
     private fun pushFile(src: File, dest: String, mode: Int): Boolean {
@@ -351,7 +407,11 @@ class CoreManager(private val ctx: Context) {
     fun pushBytes(dest: String, bytes: ByteArray, mode: Int = 0b110100100): Boolean {
         if (pushStdin(dest, bytes, mode) && sizeOf(dest) == bytes.size.toLong()) return true
         val f = File(stage, "upload.tmp")
-        return runCatching { f.writeBytes(bytes); pushFile(f, dest, mode) }.getOrDefault(false)
+        return try {
+            runCatching { f.writeBytes(bytes); pushFile(f, dest, mode) }.getOrDefault(false)
+        } finally {
+            f.delete()
+        }
     }
 
     private fun pushStdin(dest: String, bytes: ByteArray, mode: Int): Boolean {

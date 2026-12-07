@@ -64,4 +64,27 @@ class CoreUpdaterDownloadTest {
         endpoint(10_000, ByteArray(10_000))
         assertNull(CoreUpdater.download("$base/mismatch", false, 20_000) {})
     }
+
+    @Test
+    fun downloadToFileStreamsExactBodyAndDeletesOnMismatch() {
+        val body = ByteArray(90_000) { (it % 251).toByte() }
+        val okFile = java.io.File.createTempFile("tc-ok-", ".gz")
+        val badFile = java.io.File.createTempFile("tc-bad-", ".gz")
+        try {
+            endpoint(body.size, body)
+            org.junit.Assert.assertTrue(
+                CoreUpdater.downloadToFile("$base/file-ok", okFile, false, body.size.toLong()) {}
+            )
+            assertArrayEquals(body, okFile.readBytes())
+
+            endpoint(10_000, ByteArray(10_000))
+            org.junit.Assert.assertFalse(
+                CoreUpdater.downloadToFile("$base/file-bad", badFile, false, 20_000L) {}
+            )
+            org.junit.Assert.assertFalse(badFile.exists())
+        } finally {
+            okFile.delete()
+            badFile.delete()
+        }
+    }
 }

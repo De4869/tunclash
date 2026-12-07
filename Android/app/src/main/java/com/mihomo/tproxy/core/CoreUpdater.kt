@@ -2,6 +2,8 @@ package com.mihomo.tproxy.core
 
 import org.json.JSONObject
 import java.io.ByteArrayOutputStream
+import java.io.File
+import java.io.OutputStream
 import java.net.HttpURLConnection
 import java.net.InetSocketAddress
 import java.net.Proxy
@@ -122,51 +124,84 @@ object CoreUpdater {
         return null
     }
 
-    /** Downloads the complete .gz asset, falling back to a mirror prefix. */
+    /** Downloads the complete .gz asset into memory, falling back to a mirror prefix. */
     fun download(
         url: String,
         useProxy: Boolean,
         expectedSize: Long = 0L,
         onProgress: (Int) -> Unit
     ): ByteArray? {
+        val out = ByteArrayOutputStream()
+        val ok = downloadInto(url, useProxy, expectedSize, onProgress) {
+            out.reset()
+            out
+        }
+        return if (ok && out.size() > 0) out.toByteArray() else null
+    }
+
+    /** Streams the complete .gz asset directly to [dest] to avoid large heap allocations. */
+    fun downloadToFile(
+        url: String,
+        dest: File,
+        useProxy: Boolean,
+        expectedSize: Long = 0L,
+        onProgress: (Int) -> Unit
+    ): Boolean {
+        dest.parentFile?.mkdirs()
+        val ok = downloadInto(url, useProxy, expectedSize, onProgress) {
+            dest.delete()
+            dest.outputStream()
+        }
+        if (!ok) dest.delete()
+        return ok && dest.length() > 0L
+    }
+
+    private fun downloadInto(
+        url: String,
+        useProxy: Boolean,
+        expectedSize: Long,
+        onProgress: (Int) -> Unit,
+        openTarget: () -> OutputStream
+    ): Boolean {
         val candidates = listOf(url, "https://gh-proxy.com/" + url)
         for (candidate in candidates) {
-            val bytes = runCatching {
+            val ok = runCatching {
                 val c = open(candidate, useProxy, 20000)
                 c.readTimeout = 30000
                 try {
-                    if (c.responseCode !in 200..299) return@runCatching null
+                    if (c.responseCode !in 200..299) return@runCatching false
                     val total = c.contentLengthLong
                     if (total == 0L || (expectedSize > 0L && total >= 0L && total != expectedSize)) {
-                        return@runCatching null
+                        return@runCatching false
                     }
-                    val out = ByteArrayOutputStream()
-                    c.inputStream.use { input ->
-                        val buf = ByteArray(64 * 1024)
-                        var sum = 0L
-                        while (true) {
-                            val read = input.read(buf)
-                            if (read < 0) break
-                            if (read == 0) continue
-                            sum += read
-                            if ((total > 0L && sum > total) ||
-                                (expectedSize > 0L && sum > expectedSize)) {
-                                throw java.io.IOException("响应字节数超过声明大小")
+                    openTarget().use { out ->
+                        c.inputStream.use { input ->
+                            val buf = ByteArray(64 * 1024)
+                            var sum = 0L
+                            while (true) {
+                                val read = input.read(buf)
+                                if (read < 0) break
+                                if (read == 0) continue
+                                sum += read
+                                if ((total > 0L && sum > total) ||
+                                    (expectedSize > 0L && sum > expectedSize)) {
+                                    throw java.io.IOException("响应字节数超过声明大小")
+                                }
+                                out.write(buf, 0, read)
+                                if (total > 0L) onProgress((sum * 100 / total).toInt().coerceIn(0, 100))
                             }
-                            out.write(buf, 0, read)
-                            if (total > 0L) onProgress((sum * 100 / total).toInt().coerceIn(0, 100))
-                        }
-                        if ((total > 0L && sum != total) ||
-                            (expectedSize > 0L && sum != expectedSize)) {
-                            throw java.io.IOException("下载不完整")
+                            if (sum <= 0L || (total > 0L && sum != total) ||
+                                (expectedSize > 0L && sum != expectedSize)) {
+                                throw java.io.IOException("下载不完整")
+                            }
                         }
                     }
-                    out.toByteArray()
+                    true
                 } finally { c.disconnect() }
-            }.getOrNull()
-            if (bytes != null && bytes.isNotEmpty()) return bytes
+            }.getOrDefault(false)
+            if (ok) return true
         }
-        return null
+        return false
     }
 
     fun isNewer(latest: String, current: String): Boolean {

@@ -12,14 +12,18 @@ class HandoffNotifyReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         val msg = intent.getStringExtra(EXTRA_MESSAGE)?.trim().orEmpty()
         if (msg.isBlank()) return
-        val enabled = runCatching {
-            context.applicationContext.appContainer.settingsRepo.settings.value.notifyNetworkSwitch
-        }.getOrDefault(true)
-        if (!enabled) return
-        HandoffNotifier.show(context.applicationContext, msg)
+        val critical = intent.getBooleanExtra(EXTRA_CRITICAL, false)
+        if (!critical) {
+            val enabled = runCatching {
+                context.applicationContext.appContainer.settingsRepo.settings.value.notifyNetworkSwitch
+            }.getOrDefault(true)
+            if (!enabled) return
+        }
+        HandoffNotifier.show(context.applicationContext, msg, critical = critical)
     }
 
     companion object {
         const val EXTRA_MESSAGE = "message"
+        const val EXTRA_CRITICAL = "critical"
     }
 }

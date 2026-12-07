@@ -34,6 +34,19 @@ cleanup_rules() {
   while ip rule del pref 9001 2>/dev/null; do :; done
   while ip rule del pref 9010 2>/dev/null; do :; done
   ip route flush table 2022 2>/dev/null
+  # Also clean IPv6 policy rules and routes for table 2022 so dual-stack TUN
+  # never leaves orphan IPv6 rules behind after a crash or force-kill.
+  guard=0
+  while [ $guard -lt 80 ]; do
+    guard=$((guard+1))
+    pref=$(ip -6 rule show 2>/dev/null | sed -n 's/^\([0-9][0-9]*\):.*lookup 2022.*/\1/p' | head -n 1)
+    [ -n "$pref" ] || break
+    ip -6 rule del pref "$pref" 2>/dev/null || break
+  done
+  while ip -6 rule del pref 9000 2>/dev/null; do :; done
+  while ip -6 rule del pref 9001 2>/dev/null; do :; done
+  while ip -6 rule del pref 9010 2>/dev/null; do :; done
+  ip -6 route flush table 2022 2>/dev/null
   ip link set mihomo0 down 2>/dev/null
   ip link del mihomo0 2>/dev/null
   return 0
@@ -96,6 +109,12 @@ cleanup_ipv6() {
     while ip6tables -D OUTPUT -m owner --uid-owner "$uid" -j REJECT 2>/dev/null; do :; done
     while ip6tables -D OUTPUT -m owner --uid-owner "$uid" -j REJECT --reject-with icmp6-port-unreachable 2>/dev/null; do :; done
   done
+}
+
+sync_ipv6() {
+  cleanup_ipv6
+  block_tun_ipv6
+  return 0
 }
 
 # ---------- root-side network handoff watcher ----------
@@ -225,7 +244,20 @@ netwatch_loop() {
       live_cfg="$(raw_http GET /configs "")"
       # Skip duplicate close if the app already rebound Mihomo to this exact interface.
       if ! printf '%s' "$live_cfg" | grep -q "\"interface-name\":\"$cur_if\""; then
-        raw_http PATCH /configs "{\"interface-name\":\"$cur_if\"}" >/dev/null
+        live_mode="$(printf '%s' "$live_cfg" | sed -n 's/.*"mode":"\([^"]*\)".*/\1/p')"
+        # Reset persistent QUIC/UDP outbound pools (Hysteria2/TUIC/AnyTLS/WireGuard) via a
+        # light force=false reload (~40ms, keeps TUN & routes intact) so they don't stall 30s.
+        if [ "$live_mode" != "direct" ] && grep -qiE 'type:[[:space:]]*(hysteria2?|tuic|anytls|wireguard)' "$CFG" 2>/dev/null; then
+          raw_http PUT "/configs?force=false" "{\"path\":\"$CFG\"}" >/dev/null
+        fi
+        case "$live_mode" in
+          rule|global|direct)
+            raw_http PATCH /configs "{\"interface-name\":\"$cur_if\",\"mode\":\"$live_mode\"}" >/dev/null
+            ;;
+          *)
+            raw_http PATCH /configs "{\"interface-name\":\"$cur_if\"}" >/dev/null
+            ;;
+        esac
         raw_http DELETE /connections "" >/dev/null
         raw_http POST /cache/dns/flush "" >/dev/null
         echo "level=info msg=\"[netwatch] rebound outbound interface => $cur_if ($cur_ip), flushed stale connections & DNS\"" >> "$LOGF"
@@ -242,7 +274,7 @@ netwatch_loop() {
   echo "level=warning msg=\"[netwatch] core exited unexpectedly; restored direct networking\"" >> "$LOGF"
   if pm path com.mihomo.tproxy >/dev/null 2>&1; then
     am broadcast --user 0 -n com.mihomo.tproxy/.HandoffNotifyReceiver -f 0x01000000 \
-      --es message "内核已退出 · 已恢复直连，请重新开启代理" >/dev/null 2>&1
+      --es message "内核已退出 · 已恢复直连，请重新开启代理" --ez critical true >/dev/null 2>&1
   elif command -v cmd >/dev/null 2>&1; then
     cmd notification post -t "TunClash" tunclash_net "内核已退出 · 已恢复直连" >/dev/null 2>&1
   fi
@@ -281,14 +313,19 @@ start() {
   echo $! > $PIDF
   i=0
   while [ $i -lt 80 ]; do
-    if grep -q "RESTful API listening" $LOGF 2>/dev/null; then
+    if grep -q "RESTful API listening" $LOGF 2>/dev/null || { [ $((i % 4)) -eq 3 ] && raw_http GET /version "" | grep -q '"version"'; }; then
       block_tun_ipv6
       pin_uplink
       start_netwatch
       echo started
       return 0
     fi
-    if ! kill -0 $(cat $PIDF 2>/dev/null) 2>/dev/null; then echo "exit early"; return 1; fi
+    if ! kill -0 $(cat $PIDF 2>/dev/null) 2>/dev/null; then
+      cleanup_ipv6
+      cleanup_rules
+      echo "exit early"
+      return 1
+    fi
     sleep 0.1
     i=$((i+1))
   done
@@ -322,6 +359,7 @@ case "$1" in
   restart) stop; sleep 0.5; start ;;
   status) if is_running; then echo running; else echo stopped; fi ;;
   cleanup) stop_netwatch; cleanup_ipv6; cleanup_rules; echo cleaned ;;
+  sync_ipv6) sync_ipv6; echo synced ;;
   netwatch) netwatch_loop ;;
-  *) echo "usage: $0 start|stop|restart|status|cleanup" ;;
+  *) echo "usage: $0 start|stop|restart|status|cleanup|sync_ipv6" ;;
 esac

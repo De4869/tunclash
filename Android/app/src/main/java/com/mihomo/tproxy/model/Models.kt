@@ -52,6 +52,7 @@ data class ProxySettings(
     val wifiBlacklist: String = "",           // 每行一个精确 SSID
     val wifiWhitelist: String = "",           // 每行一个精确 SSID
     val proxyOnNonWifi: Boolean = true,
+    val nonWifiMode: String = "",             // "" (legacy proxyOnNonWifi) | rule | global | direct
     val customRulesTop: String = "",
     val customRulesBottom: String = "",
     val bootStart: Boolean = false,

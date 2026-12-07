@@ -76,4 +76,34 @@ class WifiPolicyTest {
             WifiPolicy.ssids("\nHome\n\nhome\nOffice Guest\n")
         )
     }
+
+    @Test
+    fun nonWifiThreeWayModeSupportsRuleAndKeepsLegacyCompat() {
+        val base = ProxySettings(wifiPolicyEnabled = true)
+        assertEquals("rule", WifiPolicy.resolve(false, null, base.copy(nonWifiMode = "rule")))
+        assertEquals("global", WifiPolicy.resolve(false, null, base.copy(nonWifiMode = "global")))
+        assertEquals("direct", WifiPolicy.resolve(false, null, base.copy(nonWifiMode = "direct")))
+        assertEquals("global", WifiPolicy.resolve(false, null, base.copy(nonWifiMode = "", proxyOnNonWifi = true)))
+        assertEquals("direct", WifiPolicy.resolve(false, null, base.copy(nonWifiMode = "", proxyOnNonWifi = false)))
+    }
+
+    @Test
+    fun rootWifiSsidParserHandlesCmdWifiAndIwOutputs() {
+        val cmdStatus = """
+            Wifi is enabled
+            Wifi is connected to "My Office 5G"
+            WifiInfo: SSID: "My Office 5G", BSSID: aa:bb:cc:dd:ee:ff
+        """.trimIndent()
+        assertEquals("My Office 5G", com.mihomo.tproxy.core.NetworkRecovery.parseRootWifiSsid(cmdStatus))
+
+        val iwOut = """
+            Connected to aa:bb:cc:dd:ee:ff (on wlan0)
+                SSID: HomeWiFi
+                freq: 5180
+        """.trimIndent()
+        assertEquals("HomeWiFi", com.mihomo.tproxy.core.NetworkRecovery.parseRootWifiSsid(iwOut))
+
+        assertNull(com.mihomo.tproxy.core.NetworkRecovery.parseRootWifiSsid("Wifi is enabled\nWifi is not connected\n"))
+        assertNull(com.mihomo.tproxy.core.NetworkRecovery.parseRootWifiSsid("WifiInfo: SSID: \"<unknown ssid>\""))
+    }
 }

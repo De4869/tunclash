@@ -24,6 +24,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.Rule
 import androidx.compose.material.icons.rounded.Apps
 import androidx.compose.material.icons.rounded.Block
 import androidx.compose.material.icons.rounded.Check
@@ -85,7 +86,8 @@ fun SettingsScreen(
     onOpenApps: () -> Unit,
     onOpenLogs: () -> Unit,
     onOpenConnections: () -> Unit = {},
-    onOpenDiagnostics: () -> Unit = {}
+    onOpenDiagnostics: () -> Unit = {},
+    onOpenRules: () -> Unit = {}
 ) {
     val s by vm.settings.collectAsStateWithLifecycle()
     val core by vm.coreState.collectAsStateWithLifecycle()
@@ -104,7 +106,16 @@ fun SettingsScreen(
         ActivityResultContracts.RequestPermission()
     ) {
         ssidReadAttempted = false
-        currentSsid = readCurrentSsid(ctx).also { ssidReadAttempted = true }
+        val direct = readCurrentSsid(ctx)
+        if (direct != null) {
+            currentSsid = direct
+            ssidReadAttempted = true
+        } else {
+            vm.readRootWifiSsid { rootSsid ->
+                currentSsid = rootSsid
+                ssidReadAttempted = true
+            }
+        }
     }
     var hasNotifPerm by remember { mutableStateOf(HandoffNotifier.hasPermission(ctx)) }
     val notifPermLauncher = rememberLauncherForActivityResult(
@@ -123,8 +134,16 @@ fun SettingsScreen(
 
     LaunchedEffect(s.wifiPolicyEnabled) {
         if (s.wifiPolicyEnabled && !ssidReadAttempted) {
-            currentSsid = readCurrentSsid(ctx)
-            ssidReadAttempted = true
+            val direct = readCurrentSsid(ctx)
+            if (direct != null) {
+                currentSsid = direct
+                ssidReadAttempted = true
+            } else {
+                vm.readRootWifiSsid { rootSsid ->
+                    currentSsid = rootSsid
+                    ssidReadAttempted = true
+                }
+            }
         }
     }
 
@@ -190,6 +209,13 @@ fun SettingsScreen(
                 onClick = { dialog = "rule" }
             )
             ExpressiveListItem(
+                title = "规则中心",
+                subtitle = "查看当前生效规则，管理自定义置顶/置底规则",
+                leadingIcon = Icons.AutoMirrored.Rounded.Rule,
+                position = ExpressiveItemPosition.MIDDLE,
+                onClick = onOpenRules
+            )
+            ExpressiveListItem(
                 title = "聚合节点过滤",
                 subtitle = if (s.mergeFilter.isBlank()) "不过滤（整合全部节点）" else "排除：${s.mergeFilter}",
                 leadingIcon = Icons.Rounded.FilterAlt,
@@ -244,11 +270,34 @@ fun SettingsScreen(
                     )
                 }
             )
+            if (s.adBlock) {
+                val total = s.adSources.filter { it.count > 0 }.sumOf { it.count }
+                val last = s.adSources.maxOfOrNull { it.updatedAt } ?: 0L
+                ExpressiveListItem(
+                    title = "在线规则源",
+                    subtitle = if (s.adSources.isEmpty()) "未添加（仅用内置规则）" else "${s.adSources.size} 个源 · $total 条规则",
+                    position = ExpressiveItemPosition.MIDDLE,
+                    onClick = { dialog = "ads" }
+                )
+                ExpressiveListItem(
+                    title = "立即更新规则",
+                    subtitle = "上次更新 ${fmtTime(last)}",
+                    position = ExpressiveItemPosition.MIDDLE,
+                    onClick = { vm.updateAdRules() }
+                )
+                ExpressiveListItem(
+                    title = "规则自动更新",
+                    subtitle = "每 ${s.adUpdateHours} 小时",
+                    position = ExpressiveItemPosition.MIDDLE,
+                    onClick = { dialog = "adint" }
+                )
+            }
+            val effectiveNonWifi = WifiPolicy.effectiveNonWifiMode(s)
             ExpressiveListItem(
                 title = "Wi-Fi 自动策略",
                 subtitle = if (s.wifiPolicyEnabled) {
                     (if (s.wifiPolicyMode == WifiPolicy.WHITELIST) "白名单" else "黑名单") +
-                        " · 非 Wi-Fi " + (if (s.proxyOnNonWifi) "全局代理" else "直连")
+                        " · 非 Wi-Fi " + modeLabel(effectiveNonWifi)
                 } else "按当前 Wi-Fi SSID 自动覆盖代理模式",
                 leadingIcon = Icons.Rounded.Wifi,
                 position = ExpressiveItemPosition.MIDDLE,
@@ -256,10 +305,18 @@ fun SettingsScreen(
                     ExpressiveSwitch(
                         checked = s.wifiPolicyEnabled,
                         onCheckedChange = { on ->
-                            vm.applySettings(s.copy(wifiPolicyEnabled = on))
+                            vm.updateWifiPolicy(s.copy(wifiPolicyEnabled = on))
                             if (on) {
-                                currentSsid = readCurrentSsid(ctx)
-                                ssidReadAttempted = true
+                                val direct = readCurrentSsid(ctx)
+                                if (direct != null) {
+                                    currentSsid = direct
+                                    ssidReadAttempted = true
+                                } else {
+                                    vm.readRootWifiSsid { rootSsid ->
+                                        currentSsid = rootSsid
+                                        ssidReadAttempted = true
+                                    }
+                                }
                             }
                         }
                     )
@@ -271,10 +328,13 @@ fun SettingsScreen(
                     PackageManager.PERMISSION_GRANTED
                 val ssidHint = currentSsid?.let { "当前 SSID：$it" }
                     ?: if (missingFineLocation) {
-                        "SSID 不可读：需要精确位置权限，且系统定位服务须开启"
+                        "SSID 不可读：可授予精确位置权限，或由 Root 在切网时自动读取"
                     } else {
-                        "SSID 不可读：请开启系统定位服务，或检查当前 Wi-Fi 连接"
+                        "SSID 不可读：请确认当前已连接 Wi-Fi 或开启系统定位"
                     }
+                val activeList = WifiPolicy.ssids(
+                    if (s.wifiPolicyMode == WifiPolicy.WHITELIST) s.wifiWhitelist else s.wifiBlacklist
+                )
                 ExpressiveListItem(
                     title = "名单模式",
                     subtitle = if (s.wifiPolicyMode == WifiPolicy.WHITELIST) {
@@ -285,20 +345,15 @@ fun SettingsScreen(
                 )
                 ExpressiveListItem(
                     title = if (s.wifiPolicyMode == WifiPolicy.WHITELIST) "编辑白名单" else "编辑黑名单",
-                    subtitle = "每行一个 SSID · 严格区分大小写",
+                    subtitle = "每行一个 SSID · 严格区分大小写（已添加 ${activeList.size} 个）",
                     position = ExpressiveItemPosition.MIDDLE,
                     onClick = { dialog = "wifilist" }
                 )
                 ExpressiveListItem(
-                    title = "非 Wi-Fi 走代理",
-                    subtitle = if (s.proxyOnNonWifi) "蜂窝网络等使用全局代理" else "蜂窝网络等使用全局直连",
+                    title = "非 Wi-Fi 策略",
+                    subtitle = "蜂窝网络等自动使用${modeLabel(effectiveNonWifi)}",
                     position = ExpressiveItemPosition.MIDDLE,
-                    trailing = {
-                        ExpressiveSwitch(
-                            checked = s.proxyOnNonWifi,
-                            onCheckedChange = { vm.applySettings(s.copy(proxyOnNonWifi = it)) }
-                        )
-                    }
+                    onClick = { dialog = "nonwifi" }
                 )
                 Surface(
                     modifier = Modifier.fillMaxWidth(),
@@ -311,17 +366,39 @@ fun SettingsScreen(
                             style = MaterialTheme.typography.bodySmall,
                             color = cs.onSurfaceVariant
                         )
-                        if (currentSsid == null) {
+                        val liveSsid = currentSsid
+                        if (liveSsid == null) {
                             TextButton(onClick = {
                                 ssidReadAttempted = false
                                 if (missingFineLocation) {
                                     wifiPermLauncher.launch(Manifest.permission.ACCESS_FINE_LOCATION)
                                 } else {
-                                    currentSsid = readCurrentSsid(ctx)
-                                    ssidReadAttempted = true
+                                    val direct = readCurrentSsid(ctx)
+                                    if (direct != null) {
+                                        currentSsid = direct
+                                        ssidReadAttempted = true
+                                    } else {
+                                        vm.readRootWifiSsid { rootSsid ->
+                                            currentSsid = rootSsid
+                                            ssidReadAttempted = true
+                                        }
+                                    }
                                 }
                             }) {
                                 Text(if (missingFineLocation) "授予精确位置权限" else "重新读取 SSID")
+                            }
+                        } else if (liveSsid !in activeList) {
+                            TextButton(onClick = {
+                                val updated = (activeList + liveSsid).joinToString("\n")
+                                vm.updateWifiPolicy(
+                                    if (s.wifiPolicyMode == WifiPolicy.WHITELIST) s.copy(wifiWhitelist = updated)
+                                    else s.copy(wifiBlacklist = updated)
+                                )
+                            }) {
+                                Text(
+                                    if (s.wifiPolicyMode == WifiPolicy.WHITELIST) "将「$liveSsid」加入白名单"
+                                    else "将「$liveSsid」加入黑名单"
+                                )
                             }
                         }
                     }
@@ -346,28 +423,6 @@ fun SettingsScreen(
                     )
                 }
             )
-            if (s.adBlock) {
-                val total = s.adSources.filter { it.count > 0 }.sumOf { it.count }
-                val last = s.adSources.maxOfOrNull { it.updatedAt } ?: 0L
-                ExpressiveListItem(
-                    title = "在线规则源",
-                    subtitle = if (s.adSources.isEmpty()) "未添加（仅用内置规则）" else "${s.adSources.size} 个源 · $total 条规则",
-                    position = ExpressiveItemPosition.MIDDLE,
-                    onClick = { dialog = "ads" }
-                )
-                ExpressiveListItem(
-                    title = "立即更新规则",
-                    subtitle = "上次更新 ${fmtTime(last)}",
-                    position = ExpressiveItemPosition.MIDDLE,
-                    onClick = { vm.updateAdRules() }
-                )
-                ExpressiveListItem(
-                    title = "规则自动更新",
-                    subtitle = "每 ${s.adUpdateHours} 小时",
-                    position = ExpressiveItemPosition.MIDDLE,
-                    onClick = { dialog = "adint" }
-                )
-            }
             ExpressiveListItem(
                 title = "DNS 服务器",
                 subtitle = dnsLabel(s.dnsPreset),
@@ -655,7 +710,7 @@ fun SettingsScreen(
             current = if (s.wifiPolicyMode == WifiPolicy.WHITELIST) s.wifiWhitelist else s.wifiBlacklist,
             onDismiss = { dialog = null }
         ) { value ->
-            vm.applySettings(
+            vm.updateWifiPolicy(
                 if (s.wifiPolicyMode == WifiPolicy.WHITELIST) {
                     s.copy(wifiWhitelist = value)
                 } else {
@@ -686,7 +741,25 @@ fun SettingsScreen(
             ),
             s.wifiPolicyMode,
             { dialog = null }
-        ) { vm.applySettings(s.copy(wifiPolicyMode = it)) }
+        ) { vm.updateWifiPolicy(s.copy(wifiPolicyMode = it)) }
+
+        "nonwifi" -> ChoiceDialog(
+            "非 Wi-Fi 策略",
+            listOf(
+                "rule" to "规则模式（推荐：国内直连、海外走代理）",
+                "global" to "全局代理",
+                "direct" to "全局直连"
+            ),
+            WifiPolicy.effectiveNonWifiMode(s),
+            { dialog = null }
+        ) { chosen ->
+            vm.updateWifiPolicy(
+                s.copy(
+                    nonWifiMode = chosen,
+                    proxyOnNonWifi = chosen != "direct"
+                )
+            )
+        }
 
         "rule" -> ChoiceDialog(
             "分流规则",
@@ -788,7 +861,7 @@ private fun WifiListDialog(
     )
 }
 
-@Suppress("MissingPermission")
+@Suppress("MissingPermission", "DEPRECATION")
 private fun readCurrentSsid(context: android.content.Context): String? = runCatching {
     val manager = context.applicationContext.getSystemService(android.content.Context.WIFI_SERVICE)
         as? WifiManager

@@ -185,6 +185,13 @@ class MihomoApi(var secret: String = "mihomo-tproxy", var port: Int = 9090) {
     fun reloadConfig(path: String): Boolean =
         request("PUT", "/configs?force=true", "{\"path\":\"" + esc(path) + "\"}", 15000)
 
+    /**
+     * Light config reload (`force=false`) that keeps TUN and listeners intact while
+     * recreating outbound proxy clients (clearing stale Hysteria2/TUIC QUIC pools).
+     */
+    fun softReloadConfig(path: String): Boolean =
+        request("PUT", "/configs?force=false", "{\"path\":\"" + esc(path) + "\"}", 10000)
+
     /** Streams newline delimited JSON from /traffic, /logs or /connections. */
     fun stream(path: String, onLine: (String) -> Boolean) {
         val c = open(path, "GET", 5000)

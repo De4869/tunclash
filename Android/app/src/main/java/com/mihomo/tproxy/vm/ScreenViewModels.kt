@@ -5,6 +5,7 @@ import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import com.mihomo.tproxy.AppContainer
 import com.mihomo.tproxy.core.AutomationGate
+import com.mihomo.tproxy.core.NetworkRecovery
 import com.mihomo.tproxy.data.CoreRepository
 import com.mihomo.tproxy.data.ProfileRepository
 import com.mihomo.tproxy.data.SettingsRepository
@@ -121,12 +122,11 @@ class SubsViewModel(
                 } else {
                     val p = r.getOrThrow()
                     if (settingsRepo.activeId.value == id) {
-                        coreRepo.applySettings(settingsRepo.settings.value) { saved ->
-                            if (saved) coreRepo.emitMessage("已更新: ${p.nodeCount} 节点")
-                            else {
-                                settingsRepo.replaceProfiles(previousProfiles)
-                                coreRepo.emitMessage("更新未生效，已恢复更新前订阅")
-                            }
+                        val saved = coreRepo.applySettingsSuspend(settingsRepo.settings.value)
+                        if (saved) coreRepo.emitMessage("已更新: ${p.nodeCount} 节点")
+                        else {
+                            settingsRepo.replaceProfiles(previousProfiles)
+                            coreRepo.emitMessage("更新未生效，已恢复更新前订阅")
                         }
                     } else coreRepo.emitMessage("已更新: ${p.nodeCount} 节点")
                 }
@@ -149,12 +149,11 @@ class SubsViewModel(
                     (if (summary.mergeUpdated) "，聚合已同步" else "") +
                     (if (detail.isNotBlank()) "；$detail" else "")
                 if (ok > 0 && settingsRepo.activeId.value.isNotBlank()) {
-                    coreRepo.applySettings(settingsRepo.settings.value) { saved ->
-                        if (saved) coreRepo.emitMessage(summaryText)
-                        else {
-                            settingsRepo.replaceProfiles(previousProfiles)
-                            coreRepo.emitMessage("更新未生效，已恢复更新前订阅；$detail")
-                        }
+                    val saved = coreRepo.applySettingsSuspend(settingsRepo.settings.value)
+                    if (saved) coreRepo.emitMessage(summaryText)
+                    else {
+                        settingsRepo.replaceProfiles(previousProfiles)
+                        coreRepo.emitMessage("更新未生效，已恢复更新前订阅；$detail")
                     }
                 } else coreRepo.emitMessage(summaryText)
             } finally {
@@ -217,6 +216,13 @@ class SettingsViewModel(
     }
 
     fun applySettings(s: ProxySettings) = coreRepo.applySettings(s)
+    fun updateWifiPolicy(s: ProxySettings) = coreRepo.updateWifiPolicy(s)
+    fun readRootWifiSsid(onResult: (String?) -> Unit) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val ssid = NetworkRecovery.readRootWifiSsid()
+            launch(Dispatchers.Main) { onResult(ssid) }
+        }
+    }
     fun setBootStart(enabled: Boolean) = coreRepo.setBootStart(enabled)
 
     fun setAllowExternalControl(enabled: Boolean) {
@@ -353,13 +359,14 @@ class ConnectionsViewModel(
             coreRepo.emitMessage("此连接没有可用于 DOMAIN-SUFFIX 的域名")
             return
         }
+        val target = coreRepo.activeMainGroupName()
         coreRepo.saveCustomRule(
             EffectiveRule(
-                type = "DOMAIN-SUFFIX", payload = domain, proxy = "🚀 节点选择",
+                type = "DOMAIN-SUFFIX", payload = domain, proxy = target,
                 origin = RuleOrigin.CUSTOM, sourceName = "活跃连接", position = CustomRulePosition.TOP
             )
         ) { saved ->
-            if (saved) coreRepo.emitMessage("已加入自定义规则：DOMAIN-SUFFIX,$domain")
+            if (saved) coreRepo.emitMessage("已加入自定义规则：DOMAIN-SUFFIX,$domain,$target")
         }
     }
 }
@@ -372,45 +379,102 @@ class RulesViewModel(private val coreRepo: CoreRepository) : ViewModel() {
 
     fun search(query: String) { _state.update { it.copy(query = query) } }
 
+    fun defaultProxyTarget(): String = coreRepo.activeMainGroupName()
+
+    fun addCustomRule(type: String, payload: String, proxy: String, position: CustomRulePosition) {
+        val canonicalType = canonicalRuleType(type)
+        val cleanPayload = payload.trim()
+        val cleanProxy = proxy.trim()
+        val rule = EffectiveRule(
+            type = canonicalType,
+            payload = cleanPayload,
+            proxy = cleanProxy,
+            origin = RuleOrigin.CUSTOM,
+            sourceName = "自定义",
+            position = position
+        )
+        val (valid, msg) = validate(rule)
+        if (!valid) {
+            coreRepo.emitMessage(msg.ifBlank { "规则格式无效" })
+            return
+        }
+        coreRepo.saveCustomRule(rule) { saved ->
+            if (saved) {
+                coreRepo.emitMessage("已添加自定义规则：${rule.text}")
+                refresh()
+            }
+        }
+    }
+
     fun refresh() {
         viewModelScope.launch(Dispatchers.IO) {
             _state.update { it.copy(loading = true, validationMessage = "") }
             val settings = coreRepo.settingsSnapshot()
             val custom = (settings.customRulesTop.lineSequence().map { CustomRulePosition.TOP to it } +
                 settings.customRulesBottom.lineSequence().map { CustomRulePosition.BOTTOM to it })
-                .filter { it.second.isNotBlank() }.map { (position, text) ->
-                    val parts = text.split(',', limit = 3)
-                    EffectiveRule(parts.getOrElse(0) { "" }, parts.getOrElse(1) { "" }, parts.getOrElse(2) { "" },
-                        origin = RuleOrigin.CUSTOM, sourceName = "自定义", position = position)
-                }.toList()
-            val positions = custom.associate { it.text to it.position }
+                .map { it.first to it.second.trim() }
+                .filter { it.second.isNotBlank() }
+                .map { (position, rawLine) -> parseRuleLine(rawLine, position) }
+                .toList()
+            val customByKey = custom.associateBy { canonicalRuleKey(it.type, it.payload, it.proxy) }
+            val matchedKeys = HashSet<String>()
             val remote = coreRepo.api.get("/rules")?.optJSONArray("rules")?.let { array ->
                 buildList {
                     for (i in 0 until array.length()) {
                         val item = array.optJSONObject(i) ?: continue
-                        val base = EffectiveRule(
-                            type = item.optString("type"), payload = item.optString("payload"),
-                            proxy = item.optString("proxy"), origin = RuleOrigin.SUBSCRIPTION,
-                            sourceName = "当前内核"
-                        )
-                        val position = positions[base.text]
-                        add(if (position == null) base else base.copy(
-                            origin = RuleOrigin.CUSTOM, sourceName = "自定义", position = position
-                        ))
+                        val canonicalType = canonicalRuleType(item.optString("type"))
+                        val payload = item.optString("payload").trim()
+                        val proxy = item.optString("proxy").trim()
+                        val key = canonicalRuleKey(canonicalType, payload, proxy)
+                        val matched = customByKey[key]
+                        if (matched != null) {
+                            matchedKeys += key
+                            add(
+                                EffectiveRule(
+                                    type = canonicalType,
+                                    payload = payload,
+                                    proxy = proxy,
+                                    origin = RuleOrigin.CUSTOM,
+                                    sourceName = "自定义",
+                                    position = matched.position,
+                                    rawText = matched.rawText
+                                )
+                            )
+                        } else {
+                            add(
+                                EffectiveRule(
+                                    type = canonicalType,
+                                    payload = payload,
+                                    proxy = proxy,
+                                    origin = RuleOrigin.SUBSCRIPTION,
+                                    sourceName = "当前内核"
+                                )
+                            )
+                        }
                     }
                 }
             }
-            // A live /rules response already contains custom rules. Mark those in place
-            // instead of appending a second copy; only missing entries are inserted.
-            val present = remote?.map { it.text }?.toSet().orEmpty()
+            // A live /rules response already contains custom rules (serialized with Mihomo's
+            // CamelCase RuleType). Mark those in place via canonical keys; only insert missing ones.
             val merged = if (remote == null) custom else {
-                custom.filter { it.position == CustomRulePosition.TOP && it.text !in present } +
-                    remote + custom.filter { it.position == CustomRulePosition.BOTTOM && it.text !in present }
+                val missingTop = custom.filter {
+                    it.position == CustomRulePosition.TOP &&
+                        canonicalRuleKey(it.type, it.payload, it.proxy) !in matchedKeys
+                }
+                val missingBottom = custom.filter {
+                    it.position == CustomRulePosition.BOTTOM &&
+                        canonicalRuleKey(it.type, it.payload, it.proxy) !in matchedKeys
+                }
+                missingTop + remote + missingBottom
             }
+            val invalidMessages = merged.mapNotNull { rule ->
+                val (ok, msg) = validate(rule)
+                if (ok) null else msg.takeIf { it.isNotBlank() }
+            }.distinct()
             val error = when {
                 remote == null && !coreRepo.coreState.value.coreRunning -> "内核未运行，仅显示已保存的自定义规则"
                 remote == null -> "读取内核规则失败，请刷新"
-                merged.any { !validate(it).first } -> merged.mapNotNull { validate(it).second }.distinct().joinToString("；")
+                invalidMessages.isNotEmpty() -> invalidMessages.joinToString("；")
                 else -> ""
             }
             _state.update { it.copy(loading = false, rules = merged, validationMessage = error) }
@@ -441,15 +505,93 @@ class RulesViewModel(private val coreRepo: CoreRepository) : ViewModel() {
     }
 
     companion object {
+        private val MIHOMO_TYPE_MAP = mapOf(
+            "DOMAIN" to "DOMAIN",
+            "DOMAINSUFFIX" to "DOMAIN-SUFFIX",
+            "DOMAINKEYWORD" to "DOMAIN-KEYWORD",
+            "DOMAINREGEX" to "DOMAIN-REGEX",
+            "DOMAINWILDCARD" to "DOMAIN-WILDCARD",
+            "GEOSITE" to "GEOSITE",
+            "GEOIP" to "GEOIP",
+            "SRCGEOIP" to "SRC-GEOIP",
+            "IPASN" to "IP-ASN",
+            "SRCIPASN" to "SRC-IP-ASN",
+            "IPCIDR" to "IP-CIDR",
+            "IPCIDR6" to "IP-CIDR6",
+            "SRCIPCIDR" to "SRC-IP-CIDR",
+            "IPSUFFIX" to "IP-SUFFIX",
+            "SRCIPSUFFIX" to "SRC-IP-SUFFIX",
+            "SRCPORT" to "SRC-PORT",
+            "DSTPORT" to "DST-PORT",
+            "INPORT" to "IN-PORT",
+            "INTYPE" to "IN-TYPE",
+            "INUSER" to "IN-USER",
+            "INNAME" to "IN-NAME",
+            "PROCESSNAME" to "PROCESS-NAME",
+            "PROCESSPATH" to "PROCESS-PATH",
+            "PROCESSNAMEREGEX" to "PROCESS-NAME-REGEX",
+            "PROCESSPATHREGEX" to "PROCESS-PATH-REGEX",
+            "PROCESSNAMEWILDCARD" to "PROCESS-NAME-WILDCARD",
+            "PROCESSPATHWILDCARD" to "PROCESS-PATH-WILDCARD",
+            "REMATCHNAME" to "REMATCH-NAME",
+            "UID" to "UID",
+            "NETWORK" to "NETWORK",
+            "DSCP" to "DSCP",
+            "RULESET" to "RULE-SET",
+            "SUBRULE" to "SUB-RULE",
+            "AND" to "AND",
+            "OR" to "OR",
+            "NOT" to "NOT",
+            "MATCH" to "MATCH"
+        )
+
+        private val KNOWN_TYPES = MIHOMO_TYPE_MAP.values.toSet()
+
+        /** Maps both YAML hyphenated types and Mihomo `/rules` CamelCase names to canonical YAML form. */
+        internal fun canonicalRuleType(raw: String): String {
+            val trimmed = raw.trim()
+            if (trimmed.isEmpty()) return ""
+            val compact = trimmed.replace("-", "").replace("_", "").uppercase()
+            return MIHOMO_TYPE_MAP[compact] ?: trimmed.uppercase()
+        }
+
+        /** Normalized identity ignoring CamelCase vs YAML casing and trailing options like `,no-resolve`. */
+        internal fun canonicalRuleKey(type: String, payload: String, proxy: String): String {
+            val ct = canonicalRuleType(type)
+            val cp = payload.trim().lowercase()
+            val cProxy = proxy.substringBefore(',').trim()
+            return "$ct|$cp|$cProxy"
+        }
+
+        internal fun parseRuleLine(rawLine: String, position: CustomRulePosition): EffectiveRule {
+            val trimmed = rawLine.trim()
+            val parts = trimmed.split(',')
+            val type = canonicalRuleType(parts.getOrElse(0) { "" })
+            val payload = if (type == "MATCH") "" else parts.getOrElse(1) { "" }.trim()
+            val proxy = if (type == "MATCH") {
+                parts.getOrElse(1) { "" }.trim()
+            } else {
+                parts.drop(2).joinToString(",").trim()
+            }
+            return EffectiveRule(
+                type = type,
+                payload = payload,
+                proxy = proxy,
+                origin = RuleOrigin.CUSTOM,
+                sourceName = "自定义",
+                position = position,
+                rawText = trimmed
+            )
+        }
+
         fun validate(rule: EffectiveRule): Pair<Boolean, String> {
-            val known = setOf("DOMAIN", "DOMAIN-SUFFIX", "DOMAIN-KEYWORD", "DOMAIN-REGEX", "GEOSITE",
-                "IP-CIDR", "IP-CIDR6", "GEOIP", "SRC-IP-CIDR", "SRC-PORT", "DST-PORT", "PROCESS-NAME",
-                "PROCESS-PATH", "UID", "NETWORK", "DSCP", "RULE-SET", "SUB-RULE", "AND", "OR", "NOT", "MATCH")
+            val canonical = canonicalRuleType(rule.type)
             return when {
-                rule.type.isBlank() || rule.payload.isBlank() && rule.type != "MATCH" -> false to "规则缺少类型或内容"
-                rule.type.uppercase() !in known -> false to "不支持的规则类型：${rule.type}"
-                rule.type == "MATCH" -> true to ""
-                rule.proxy.isBlank() -> false to "${rule.text} 缺少策略"
+                canonical.isBlank() || (rule.payload.isBlank() && canonical != "MATCH") ->
+                    false to "规则缺少类型或内容"
+                canonical !in KNOWN_TYPES -> false to "不支持的规则类型：${rule.type}"
+                canonical == "MATCH" -> true to ""
+                rule.proxy.substringBefore(',').isBlank() -> false to "${rule.text} 缺少策略"
                 else -> true to ""
             }
         }

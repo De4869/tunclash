@@ -13,11 +13,10 @@ import com.mihomo.tproxy.model.ProxySettings
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.async
-import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import org.json.JSONObject
 
 data class NetworkSnapshot(
     val fingerprint: String,
@@ -29,6 +28,12 @@ data class NetworkSnapshot(
 object WifiPolicy {
     const val BLACKLIST = "blacklist"
     const val WHITELIST = "whitelist"
+    private val VALID_MODES = setOf("rule", "global", "direct")
+
+    /** Effective mode for non-Wi-Fi transports, staying compatible with legacy boolean storage. */
+    fun effectiveNonWifiMode(settings: ProxySettings): String =
+        settings.nonWifiMode.takeIf { it in VALID_MODES }
+            ?: if (settings.proxyOnNonWifi) "global" else "direct"
 
     /** Returns a proxy-mode override, or null when the current network must not be overridden. */
     fun resolve(
@@ -37,7 +42,7 @@ object WifiPolicy {
         settings: ProxySettings
     ): String? {
         if (!settings.wifiPolicyEnabled) return null
-        if (!isWifi) return if (settings.proxyOnNonWifi) "global" else "direct"
+        if (!isWifi) return effectiveNonWifiMode(settings)
 
         val currentSsid = ssid?.takeIf { it.isNotEmpty() && it != WifiManager.UNKNOWN_SSID } ?: return null
         val listed = when (settings.wifiPolicyMode) {
@@ -149,19 +154,46 @@ class NetworkSwitchDebouncer(
 object NetworkRecovery {
 
     private val AUTO_GROUP_TYPES = setOf("URLTest", "Fallback", "LoadBalance")
+    private val STATEFUL_TRANSPORT_TYPES = setOf(
+        "hysteria2", "hysteria", "tuic", "anytls", "wireguard", "ssh"
+    )
+    private val VALID_MODES = setOf("rule", "global", "direct")
+
+    internal fun isStatefulTransport(proxyType: String): Boolean =
+        proxyType.trim().lowercase() in STATEFUL_TRANSPORT_TYPES
+
+    internal fun activeLeafType(proxies: JSONObject): String {
+        val start = if (proxies.has(ConfigComposer.TARGET)) {
+            ConfigComposer.TARGET
+        } else {
+            firstSelectorGroup(proxies) ?: return ""
+        }
+        var name = start
+        repeat(5) {
+            val obj = proxies.optJSONObject(name) ?: return ""
+            val next = obj.optString("now")
+            if (next.isBlank() || next == name || obj.optJSONArray("all") == null) {
+                return obj.optString("type")
+            }
+            name = next
+        }
+        return proxies.optJSONObject(name)?.optString("type").orEmpty()
+    }
 
     suspend fun recover(
         api: MihomoApi,
         transportLabel: String,
         interfaceName: String = "",
-        probeTimeoutMs: Int = 2000
+        probeTimeoutMs: Int = 2000,
+        softReloadPath: String = ""
     ): NetworkRecoveryResult = coroutineScope {
         val t0 = System.nanoTime()
         // If root-side ctl.sh netwatch already rebound Mihomo to this exact uplink while the app
         // was backgrounded/frozen, skip duplicate connection drops and stale in-app banners.
         val physical = isPhysicalUplink(interfaceName)
+        val liveCfg = api.configs()
         if (physical) {
-            val liveIface = api.configs()?.optString("interface-name").orEmpty()
+            val liveIface = liveCfg?.optString("interface-name").orEmpty()
             if (liveIface == interfaceName) {
                 val elapsedMs = ((System.nanoTime() - t0) / 1_000_000L).coerceAtLeast(1L)
                 return@coroutineScope NetworkRecoveryResult(
@@ -174,6 +206,19 @@ object NetworkRecovery {
                     probedGroups = 0,
                     alreadyHandled = true
                 )
+            }
+        }
+        val liveMode = liveCfg?.optString("mode")?.takeIf { it in VALID_MODES }
+        val proxies = api.proxies()?.optJSONObject("proxies")
+        // Persistent QUIC/UDP outbound clients (Hysteria2, TUIC, AnyTLS, WireGuard) keep
+        // sockets bound to the dead interface until their ~30s idle timeout unless recreated.
+        // `PUT /configs?force=false` leaves TUN & listeners untouched (~40ms) while resetting
+        // outbound clients; normal TCP protocols skip it completely.
+        if (physical && softReloadPath.isNotBlank() && liveMode != "direct" &&
+            proxies != null && isStatefulTransport(activeLeafType(proxies))
+        ) {
+            if (api.softReloadConfig(softReloadPath) && liveMode != null) {
+                api.setMode(liveMode)
             }
         }
         // Android Netd flips ip rule 31000 without always waking sing-tun's netlink monitor
@@ -224,17 +269,58 @@ object NetworkRecovery {
 
     internal fun currentGroup(api: MihomoApi): String? {
         val proxies = api.proxies()?.optJSONObject("proxies") ?: return null
-        var name = "🚀 节点选择"
+        val start = if (proxies.has(ConfigComposer.TARGET)) {
+            ConfigComposer.TARGET
+        } else {
+            firstSelectorGroup(proxies) ?: return null
+        }
+        var name = start
         // A Selector can contain nested groups and /group/delay would recursively
         // probe all of them. Follow the active chain and probe only an automatic
         // URLTest/Fallback/LoadBalance group, never the Selector itself.
-        repeat(3) {
+        repeat(4) {
             val group = proxies.optJSONObject(name) ?: return null
             if (group.optString("type") in AUTO_GROUP_TYPES) return name
             name = group.optString("now")
             if (name.isBlank()) return null
         }
         return null
+    }
+
+    private fun firstSelectorGroup(proxies: JSONObject): String? {
+        val keys = proxies.keys()
+        while (keys.hasNext()) {
+            val name = keys.next()
+            if (name == "GLOBAL") continue
+            val obj = proxies.optJSONObject(name) ?: continue
+            if (obj.optString("type") == "Selector" && obj.optJSONArray("all") != null) {
+                return name
+            }
+        }
+        return null
+    }
+
+    /**
+     * Parses a connected Wi-Fi SSID from `cmd wifi status` or `iw dev <if> link` output.
+     * Used only on background IO threads as a root fallback when Android redacts SSID.
+     */
+    internal fun parseRootWifiSsid(output: String): String? {
+        if (output.isBlank()) return null
+        val connected = Regex("""(?m)^Wifi is connected to "(.+)"\s*$""").find(output)?.groupValues?.get(1)
+        val quoted = Regex("""SSID:\s*"([^"]+)"""").find(output)?.groupValues?.get(1)
+        val iwLine = Regex("""(?m)^\s*SSID:\s*(.+?)\s*$""").find(output)?.groupValues?.get(1)
+        val raw = connected ?: quoted ?: iwLine ?: return null
+        return raw.trim()
+            .removeSurrounding("\"")
+            .takeUnless { it.isBlank() || it == WifiManager.UNKNOWN_SSID || it == "<none>" }
+    }
+
+    /** Root fallback for reading the live Wi-Fi SSID when Android withholds location-gated Wi-Fi info. */
+    fun readRootWifiSsid(interfaceName: String = "wlan0"): String? {
+        if (!RootShell.hasRoot()) return null
+        val safeIface = interfaceName.takeIf { it.matches(Regex("[A-Za-z0-9_.-]{1,32}")) } ?: "wlan0"
+        val res = RootShell.exec("cmd wifi status 2>/dev/null || iw dev '$safeIface' link 2>/dev/null", 4)
+        return parseRootWifiSsid(res.out)
     }
 }
 
@@ -254,22 +340,33 @@ class NetworkMonitor @Suppress("MissingPermission") constructor(
     private val debouncer = NetworkSwitchDebouncer(scope, debounceMs, onNetworkSwitched)
     private var registered = false
 
-    private val callback = object : ConnectivityManager.NetworkCallback() {
-        override fun onAvailable(network: Network) {
-            emit(network, cm?.getNetworkCapabilities(network), cm?.getLinkProperties(network))
-        }
+    private val callback: ConnectivityManager.NetworkCallback = createCallback()
 
-        override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) {
-            emit(network, caps, cm?.getLinkProperties(network))
+    private fun createCallback(): ConnectivityManager.NetworkCallback {
+        // Android 12+ redacts WifiInfo.ssid to <unknown ssid> unless FLAG_INCLUDE_LOCATION_INFO is set.
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            object : ConnectivityManager.NetworkCallback(FLAG_INCLUDE_LOCATION_INFO) {
+                override fun onAvailable(network: Network) = handleAvailable(network)
+                override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) =
+                    emit(network, caps, cm?.getLinkProperties(network))
+                override fun onLinkPropertiesChanged(network: Network, linkProperties: LinkProperties) =
+                    emit(network, cm?.getNetworkCapabilities(network), linkProperties)
+                override fun onLost(network: Network) = debouncer.onNetworkLost()
+            }
+        } else {
+            object : ConnectivityManager.NetworkCallback() {
+                override fun onAvailable(network: Network) = handleAvailable(network)
+                override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) =
+                    emit(network, caps, cm?.getLinkProperties(network))
+                override fun onLinkPropertiesChanged(network: Network, linkProperties: LinkProperties) =
+                    emit(network, cm?.getNetworkCapabilities(network), linkProperties)
+                override fun onLost(network: Network) = debouncer.onNetworkLost()
+            }
         }
+    }
 
-        override fun onLinkPropertiesChanged(network: Network, linkProperties: LinkProperties) {
-            emit(network, cm?.getNetworkCapabilities(network), linkProperties)
-        }
-
-        override fun onLost(network: Network) {
-            debouncer.onNetworkLost()
-        }
+    private fun handleAvailable(network: Network) {
+        emit(network, cm?.getNetworkCapabilities(network), cm?.getLinkProperties(network))
     }
 
     private fun emit(network: Network, caps: NetworkCapabilities?, lp: LinkProperties?) {
@@ -296,17 +393,20 @@ class NetworkMonitor @Suppress("MissingPermission") constructor(
     private fun currentSsid(caps: NetworkCapabilities?): String? {
         if (caps?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) != true) return null
         return runCatching {
-            val wifiInfo = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                caps.transportInfo as? WifiInfo
+            val fromCaps = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                (caps.transportInfo as? WifiInfo)?.ssid?.cleanSsid()
             } else {
                 null
             }
-            val raw = wifiInfo?.ssid ?: wifiManager?.connectionInfo?.ssid
-            raw?.takeUnless { it == WifiManager.UNKNOWN_SSID || it.isBlank() }
-                ?.removeSurrounding("\"")
-                ?.takeUnless { it.isBlank() }
+            @Suppress("DEPRECATION")
+            fromCaps ?: wifiManager?.connectionInfo?.ssid?.cleanSsid()
         }.getOrNull()
     }
+
+    private fun String.cleanSsid(): String? =
+        takeUnless { it == WifiManager.UNKNOWN_SSID || it.isBlank() }
+            ?.removeSurrounding("\"")
+            ?.takeUnless { it.isBlank() }
 
     /** Reads the actual default network once; used for startup policy evaluation. */
     @Suppress("MissingPermission")

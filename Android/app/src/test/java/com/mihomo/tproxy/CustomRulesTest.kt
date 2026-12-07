@@ -63,4 +63,55 @@ class CustomRulesTest {
         assertEquals(10123, states.connections.single().uid)
         assertEquals(1, states.tcpCount)
     }
+
+    @Test
+    fun mihomoCamelCaseRulesValidateAndDeduplicateWithCustomRules() {
+        val mihomoTypes = listOf(
+            "DomainSuffix" to "example.com",
+            "IPCIDR" to "10.0.0.0/8",
+            "GeoSite" to "cn",
+            "GeoIP" to "CN",
+            "RuleSet" to "ad0",
+            "ProcessName" to "com.example.app",
+            "Match" to ""
+        )
+        for ((rawType, payload) in mihomoTypes) {
+            val rule = com.mihomo.tproxy.model.EffectiveRule(
+                type = rawType,
+                payload = payload,
+                proxy = "DIRECT"
+            )
+            val (ok, msg) = com.mihomo.tproxy.vm.RulesViewModel.validate(rule)
+            assertTrue("Expected $rawType to validate, got: $msg", ok)
+        }
+        assertEquals(
+            com.mihomo.tproxy.vm.RulesViewModel.canonicalRuleKey("DOMAIN-SUFFIX", "Example.COM", "🚀 节点选择"),
+            com.mihomo.tproxy.vm.RulesViewModel.canonicalRuleKey("DomainSuffix", "example.com", "🚀 节点选择")
+        )
+        assertEquals(
+            com.mihomo.tproxy.vm.RulesViewModel.canonicalRuleKey("IP-CIDR", "1.2.3.4/32", "DIRECT,no-resolve"),
+            com.mihomo.tproxy.vm.RulesViewModel.canonicalRuleKey("IPCIDR", "1.2.3.4/32", "DIRECT")
+        )
+    }
+
+    @Test
+    fun thirdPartyProfileRemapsMissingDefaultGroupTargetInCustomRules() {
+        val settings = ProxySettings(
+            customRulesTop = "DOMAIN-SUFFIX,custom.example,🚀 节点选择\nDOMAIN-SUFFIX,direct.example,DIRECT"
+        )
+        val airportYaml = """
+            proxies:
+              - {name: "HK 01", type: ss, server: 1.1.1.1, port: 443, cipher: aes-256-gcm, password: p}
+            proxy-groups:
+              - name: Proxy
+                type: select
+                proxies:
+                  - HK 01
+            rules:
+              - MATCH,Proxy
+        """.trimIndent()
+        val output = ConfigComposer.compose(airportYaml, settings)
+        assertTrue(output.contains("DOMAIN-SUFFIX,custom.example,Proxy"))
+        assertTrue(output.contains("DOMAIN-SUFFIX,direct.example,DIRECT"))
+    }
 }

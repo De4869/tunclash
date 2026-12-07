@@ -86,8 +86,7 @@ class SettingsRepository(
         synchronized(writeLock) {
             _settings.value = normalized
         }
-        val encoded = encodeSettings(normalized)
-        scope.launch { dataStore.edit { it[KEY_SETTINGS] = encoded } }
+        scope.launch { dataStore.edit { it[KEY_SETTINGS] = encodeSettings(_settings.value) } }
     }
 
     fun setPaused(paused: Boolean) {
@@ -95,14 +94,14 @@ class SettingsRepository(
             if (_paused.value == paused) return
             _paused.value = paused
         }
-        scope.launch { dataStore.edit { it[KEY_PAUSED] = paused } }
+        scope.launch { dataStore.edit { it[KEY_PAUSED] = _paused.value } }
     }
 
     fun setActiveId(id: String) {
         synchronized(writeLock) {
             _activeId.value = id
         }
-        scope.launch { dataStore.edit { it[KEY_ACTIVE] = id } }
+        scope.launch { dataStore.edit { it[KEY_ACTIVE] = _activeId.value } }
     }
 
     fun profile(id: String): Profile? = _profiles.value.firstOrNull { it.id == id }
@@ -212,6 +211,7 @@ class SettingsRepository(
                 wifiBlacklist = j.optString("wifiBlacklist", ""),
                 wifiWhitelist = j.optString("wifiWhitelist", ""),
                 proxyOnNonWifi = j.optBoolean("proxyOnNonWifi", true),
+                nonWifiMode = j.optString("nonWifiMode", ""),
                 customRulesTop = j.optString("customRulesTop", ""),
                 customRulesBottom = j.optString("customRulesBottom", ""),
                 secret = secret
@@ -253,6 +253,7 @@ class SettingsRepository(
             j.put("wifiBlacklist", v.wifiBlacklist)
             j.put("wifiWhitelist", v.wifiWhitelist)
             j.put("proxyOnNonWifi", v.proxyOnNonWifi)
+            j.put("nonWifiMode", v.nonWifiMode)
             j.put("customRulesTop", v.customRulesTop)
             j.put("customRulesBottom", v.customRulesBottom)
             return j.toString()

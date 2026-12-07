@@ -546,7 +546,7 @@ fun TrafficSparklineCard(
                             Modifier
                                 .size(7.dp)
                                 .clip(CircleShape)
-                                .background(cs.primary)
+                                .background(cs.tertiary)
                         )
                         Spacer(Modifier.width(6.dp))
                         Text(

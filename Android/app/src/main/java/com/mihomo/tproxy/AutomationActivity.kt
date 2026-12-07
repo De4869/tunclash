@@ -6,9 +6,12 @@ import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import com.mihomo.tproxy.core.AutomationGate
 import java.net.URI
 import java.net.URLDecoder
+import java.util.concurrent.atomic.AtomicBoolean
 
 internal enum class AutomationAction { START, STOP, PAUSE, RESUME, SET_MODE }
 
@@ -105,10 +108,12 @@ class AutomationActivity : Activity() {
         super.onCreate(savedInstanceState)
         if (intent?.action == Intent.ACTION_VIEW) {
             when (val request = AutomationContract.fromDeepLink(intent.data)) {
-                // Keep this activity alive until the command finishes: finishing first
+                // Keep this translucent activity alive until the command finishes: finishing first
                 // can let the system reclaim a cold-started process mid-start.
                 is AutomationRequest.Command -> if (AutomationGate.isEnabled(this)) {
-                    execute(request) { finish() }
+                    execute(request) {
+                        runOnUiThread { if (!isFinishing && !isDestroyed) finish() }
+                    }
                 } else finish()
                 is AutomationRequest.InstallConfig -> {
                     startActivity(
@@ -143,7 +148,17 @@ class AutomationReceiver : BroadcastReceiver() {
         if (!AutomationGate.isEnabled(context)) return
         val request = AutomationContract.fromBroadcast(intent) ?: return
         val pendingResult = goAsync()
-        val complete = { pendingResult.finish() }
+        val finished = AtomicBoolean(false)
+        val mainHandler = Handler(Looper.getMainLooper())
+        val timeoutTask = Runnable {
+            if (finished.compareAndSet(false, true)) pendingResult.finish()
+        }
+        // Stay safely under Android's ~10s BroadcastReceiver ANR deadline even on cold start.
+        mainHandler.postDelayed(timeoutTask, 8_500L)
+        val complete = {
+            mainHandler.removeCallbacks(timeoutTask)
+            if (finished.compareAndSet(false, true)) pendingResult.finish()
+        }
         with(context.applicationContext.appContainer.coreRepo) {
             when (request.action) {
                 AutomationAction.START -> startProxy(complete)

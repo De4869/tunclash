@@ -6,7 +6,6 @@ import android.service.quicksettings.TileService
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -23,10 +22,8 @@ class QuickTileService : TileService() {
     }
 
     override fun onClick() {
-        scope.launch {
-            val container = applicationContext.appContainer
-            container.coreRepo.toggleProxy()
-            delay(700)
+        val container = applicationContext.appContainer
+        container.coreRepo.toggleProxy {
             refreshTile()
         }
     }
@@ -37,7 +34,11 @@ class QuickTileService : TileService() {
             val running = runCatching {
                 container.coreRepo.api.version() != null || container.coreRepo.core.status()
             }.getOrDefault(false)
-            val paused = running && container.settingsRepo.paused.value
+            val liveMode = if (running) runCatching {
+                container.coreRepo.api.configs()?.optString("mode")
+            }.getOrNull().orEmpty() else ""
+            val paused = running && liveMode == "direct" &&
+                (container.settingsRepo.paused.value || container.coreRepo.core.pauseFlagState() == true)
             withContext(Dispatchers.Main) {
                 qsTile?.let { tile ->
                     tile.state = if (running && !paused) Tile.STATE_ACTIVE else Tile.STATE_INACTIVE
