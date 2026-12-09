@@ -60,4 +60,8 @@ fi
 if [ "$fail" -ne 0 ]; then
   exit 1
 fi
-echo "docs check passed${warn:+ (with warnings)}"
+if [ "$warn" -ne 0 ]; then
+  echo "docs check passed (with warnings)"
+else
+  echo "docs check passed"
+fi

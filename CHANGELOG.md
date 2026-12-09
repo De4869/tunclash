@@ -1,5 +1,19 @@
 # Changelog
 
+## v1.6.2
+
+**配置兼容性与排障增强**
+
+- **修复订阅自带 `sniffer` 等顶层键导致校验失败（#19）**：将 `sniffer` 及可能冲突或扩大攻击面的顶层键（`authentication`、`skip-auth-prefixes`、`iptables`、`external-controller-*`、`external-ui-*`、`external-doh-server`）纳入受管剥离列表，避免合成配置时出现 `mapping key already defined` 报错，并新增单元测试保障 `ConfigComposer` 输出的所有受管键与剥离列表严格一致
+- **YAML 订阅解析边界加固**：统一剥离订阅首行 UTF-8 BOM（`\uFEFF`）与 YAML 文档分隔符（`---` / `...`），修复 `proxies: # 注释` 行尾带注释时无法提取节点的问题
+- **配置校验排障体验提升**：优化 `mihomo -t` 错误摘要的 logfmt 反转义与拼接，消除弹窗中的 `\n` / `\"` 乱码；App 与模块 `gen.sh` 在校验失败时统一将脱敏后的报错（自动清除 URL 与凭据字段）写入 `logs/validate.log`（校验通过后自动清理），并在「设置 → 诊断」与导出的诊断报告中新增「最近配置校验」条目
+
+**工程与构建维护**
+
+- 升级 GitHub Actions 工作流（`checkout@v7`、`setup-java@v6`、`setup-gradle@v6`、`upload-artifact@v7`、`action-gh-release@v3`）
+- 优化 `.github/dependabot.yml` 依赖分组策略（Kotlin/Coroutines、AndroidX、GitHub Actions 分别归组，并在 AGP 8.x 期间忽略不兼容的 Gradle 9 主版本升级）
+- 修复 `scripts/check-docs.sh` 在 0 警告时仍输出 `(with warnings)` 的问题
+
 ## v1.6.1
 
 **稳定性与防断网加固**

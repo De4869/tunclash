@@ -519,10 +519,7 @@ class CoreRepository(
     private fun writeValidated(yaml: String): Boolean {
         val (ok, out) = core.validateConfig(yaml)
         if (!ok) {
-            val line = out.lines().firstOrNull { it.contains("fatal", true) || it.contains("error", true) }
-                ?: out.lines().lastOrNull { it.isNotBlank() } ?: ""
-            val clean = line.substringAfter("msg=", line).trim().trim('"')
-            emitMessage("配置校验未通过：" + clean.take(120))
+            emitMessage("配置校验未通过：" + CoreManager.readableValidationError(out).take(160))
             return false
         }
         if (!core.writeConfig(yaml)) {
@@ -1041,7 +1038,8 @@ class CoreRepository(
                     "echo tun=\$(ip -o link show 2>/dev/null | cut -d: -f2 | cut -d@ -f1 | grep -E '^(tun|utun|wg|sing)' | tr '\\n' ','); " +
                     "echo logkb=\$(( \$(wc -c < \$D/logs/core.log 2>/dev/null || echo 0) / 1024 )); " +
                     "echo backup=\$(test -s \$D/bin/mihomo.prev.gz && echo yes || echo no); " +
-                    "echo ctl=\$(sha256sum \$D/ctl.sh 2>/dev/null | cut -c1-12)",
+                    "echo ctl=\$(sha256sum \$D/ctl.sh 2>/dev/null | cut -c1-12); " +
+                    "echo valerr=\$(head -n 1 \$D/logs/validate.log 2>/dev/null | tr -d '\\r')",
                 25
             ).out
             val kv = sh.lines().mapNotNull { line ->
@@ -1061,6 +1059,7 @@ class CoreRepository(
                 add("内核日志大小" to (kv["logkb"]?.toLongOrNull()?.let { "${it} KB" } ?: "-"))
                 add("回滚备份" to if (kv["backup"] == "yes") "已保留" else "无")
                 add("ctl.sh 校验值" to kv["ctl"].orEmpty())
+                add("最近配置校验" to kv["valerr"].orEmpty().ifBlank { "正常" })
             }
             _diagnosticsState.update { DiagnosticsUiState(loading = false, rows = rows, loadedAt = System.currentTimeMillis()) }
         }

@@ -3,22 +3,36 @@ package com.mihomo.tproxy.core
 /** Small, dependency free helpers for the handful of YAML shapes Clash uses. */
 object Yaml {
 
+    /**
+     * Top level keys owned by the App. Every key written by ConfigComposer.header
+     * must be listed here, otherwise a subscription that ships the same key
+     * produces a duplicate mapping key and mihomo rejects the whole config.
+     * The remaining entries would open extra inbound/controller surfaces or
+     * require credentials on the local mixed port the App relies on.
+     */
     val MANAGED_KEYS = setOf(
         "port", "socks-port", "mixed-port", "redir-port", "tproxy-port",
         "allow-lan", "bind-address", "mode", "log-level", "ipv6",
         "external-controller", "external-ui", "secret", "tun", "dns", "profile",
         "geodata-mode", "geo-auto-update", "find-process-mode", "unified-delay",
         "tcp-concurrent", "interface-name", "routing-mark", "geox-url",
-        "global-client-fingerprint", "keep-alive-interval", "keep-alive-idle"
+        "global-client-fingerprint", "keep-alive-interval", "keep-alive-idle",
+        "sniffer",
+        "authentication", "skip-auth-prefixes", "iptables",
+        "external-controller-tls", "external-controller-unix", "external-controller-pipe",
+        "external-controller-cors", "external-ui-url", "external-ui-name", "external-doh-server"
     )
 
     private val topKey = Regex("""^([A-Za-z0-9_-]+):""")
 
     /** Removes every top level key we generate ourselves, keeps everything else. */
     fun stripManaged(yaml: String): String {
+        val clean = yaml.removePrefix("\uFEFF")
         val out = StringBuilder()
         var skipping = false
-        for (line in yaml.lines()) {
+        for (line in clean.lines()) {
+            val trimmed = line.trim()
+            if (trimmed == "---" || trimmed == "...") continue
             val m = topKey.find(line)
             if (m != null && !line.startsWith(" ") && !line.startsWith("\t")) {
                 skipping = m.groupValues[1] in MANAGED_KEYS
@@ -84,15 +98,15 @@ object Yaml {
     }
 
     fun hasProxies(yaml: String): Boolean =
-        yaml.lines().any { it.matches(Regex("""^proxies:\s*(?:#.*)?$""")) }
+        yaml.removePrefix("\uFEFF").lines().any { it.matches(Regex("""^proxies:\s*(?:#.*)?$""")) }
 
     /**
      * Returns the raw text blocks of every item under proxies:. Each block keeps
      * its original indentation so it can be re-emitted verbatim.
      */
     fun proxyBlocks(yaml: String): List<String> {
-        val lines = yaml.lines()
-        val start = lines.indexOfFirst { it.matches(Regex("""^proxies:\s*$""")) }
+        val lines = yaml.removePrefix("\uFEFF").lines()
+        val start = lines.indexOfFirst { it.matches(Regex("""^proxies:\s*(?:#.*)?$""")) }
         if (start < 0) return emptyList()
         var end = lines.size
         for (i in start + 1 until lines.size) {

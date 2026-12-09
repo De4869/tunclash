@@ -257,11 +257,19 @@ USECSV=$(echo $USED | tr ' ' ',')
 # Validate generated config with mihomo before replacing the live file so a
 # broken subscription can never leave the module unable to start.
 if [ -x "$DIR/bin/mihomo" ]; then
-  if ! "$DIR/bin/mihomo" -t -d "$DATA" -f "$TMP" >/dev/null 2>&1; then
+  mkdir -p "$DIR/logs" 2>/dev/null
+  VOUT=$("$DIR/bin/mihomo" -t -d "$DATA" -f "$TMP" 2>&1)
+  VRC=$?
+  if [ "$VRC" -ne 0 ] || ! printf '%s\n' "$VOUT" | grep -q "test is successful"; then
+    VCLEAN=$(printf '%s\n' "$VOUT" | sed -E 's#https?://[^[:space:]"'\'']+#<url>#g')
+    VSUM=$(printf '%s\n' "$VCLEAN" | grep -iE 'fatal|error' | head -n 1 | tr '\r\n' ' ')
+    [ -z "$VSUM" ] && VSUM="config validation failed (rc=$VRC)"
+    printf '[%s] %s\n%s\n' "$(date '+%Y-%m-%d %H:%M:%S' 2>/dev/null)" "$VSUM" "$VCLEAN" > "$DIR/logs/validate.log" 2>/dev/null
     rm -f "$TMP"
     echo "error: config validation failed; kept existing $CFG" >&2
     exit 1
   fi
+  rm -f "$DIR/logs/validate.log" 2>/dev/null
 fi
 
 mv -f "$TMP" "$CFG"

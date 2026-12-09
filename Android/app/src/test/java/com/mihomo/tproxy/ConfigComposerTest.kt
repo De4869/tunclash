@@ -212,6 +212,131 @@ rules:
         }
     }
 
+    private fun topLevelKeys(yaml: String): List<String> =
+        Regex("""(?m)^([A-Za-z0-9_-]+):""").findAll(yaml).map { it.groupValues[1] }.toList()
+
+    private fun assertNoDuplicateTopLevelKeys(yaml: String) {
+        val dupes = topLevelKeys(yaml).groupingBy { it }.eachCount().filterValues { it > 1 }
+        assertTrue("duplicate top level keys: $dupes", dupes.isEmpty())
+    }
+
+    @Test
+    fun everyHeaderKeyIsManaged() {
+        // A header key missing from MANAGED_KEYS is kept from the subscription
+        // as well, and mihomo then refuses the config ("already defined").
+        val content = setOf("proxies", "proxy-groups", "rules", "rule-providers")
+        val header = topLevelKeys(ConfigComposer.defaultConfig(settings)).filterNot { it in content }
+        val unmanaged = header.filterNot { it in com.mihomo.tproxy.core.Yaml.MANAGED_KEYS }
+        assertTrue("header keys not stripped from subscriptions: $unmanaged", unmanaged.isEmpty())
+    }
+
+    @Test
+    fun subscriptionRuntimeKeysDoNotDuplicateHeader() {
+        val runtime = """
+mixed-port: 7891
+allow-lan: true
+mode: rule
+log-level: info
+ipv6: false
+unified-delay: false
+tcp-concurrent: false
+keep-alive-idle: 30
+keep-alive-interval: 30
+find-process-mode: off
+external-controller: 0.0.0.0:9090
+external-controller-tls: 0.0.0.0:9443
+secret: "abc"
+authentication:
+  - "user:pass"
+iptables:
+  enable: true
+geodata-mode: true
+geo-auto-update: true
+profile:
+  store-selected: false
+sniffer:
+  enable: true
+  sniff:
+    TLS:
+      ports: [443]
+tun:
+  enable: false
+dns:
+  enable: true
+  ipv6: false
+""".trimIndent()
+        val withNodes = runtime + "\n" + clashSub
+        val out = ConfigComposer.compose(withNodes, settings)
+        assertNoDuplicateTopLevelKeys(out)
+        assertEquals(1, Regex("(?m)^sniffer:").findAll(out).count())
+        assertFalse(out.contains("authentication:"))
+        assertFalse(out.contains("iptables:"))
+        assertFalse(out.contains("external-controller-tls"))
+        assertTrue(out.contains("MATCH,PROXY"))
+
+        val providerOnly = runtime + """
+
+proxy-providers:
+  sub:
+    type: http
+    url: "https://example.com/sub"
+    path: ./sub.yaml
+proxy-groups:
+  - name: "PROXY"
+    type: select
+    use:
+      - sub
+rules:
+  - MATCH,PROXY
+""".trimIndent()
+        val out2 = ConfigComposer.compose(providerOnly, settings)
+        assertNoDuplicateTopLevelKeys(out2)
+        assertTrue(out2.contains("proxy-providers:"))
+        dump("09-runtime-keys.yaml", out)
+    }
+
+    @Test
+    fun validationErrorIsReadable() {
+        val logfmt = "time=\"2026-12-06T07:56:05Z\" level=fatal msg=\"Parse config error: yaml: unmarshal errors:\\n  line 83: mapping key \\\"sniffer\\\" already defined at line 20\""
+        assertEquals(
+            "Parse config error: yaml: unmarshal errors: line 83: mapping key \"sniffer\" already defined at line 20",
+            com.mihomo.tproxy.core.CoreManager.readableValidationError(logfmt)
+        )
+        val plain = "configuration file x test failed\nyaml: unmarshal errors:\n  line 9: mapping key \"dns\" already defined at line 2\n"
+        assertEquals(
+            "yaml: unmarshal errors: line 9: mapping key \"dns\" already defined at line 2",
+            com.mihomo.tproxy.core.CoreManager.readableValidationError(plain)
+        )
+    }
+
+    @Test
+    fun bomDocumentMarkersAndCommentedProxiesHeaderAreHandled() {
+        val tricky = "\uFEFF---\nsniffer:\n  enable: true\nmixed-port: 7899\nproxies: # airport nodes\n" +
+            "  - name: \"HK 01\"\n    type: ss\n    server: hk.example.com\n    port: 443\n    cipher: aes-256-gcm\n    password: \"p\"\n" +
+            "proxy-groups:\n  - name: \"PROXY\"\n    type: select\n    proxies:\n      - \"HK 01\"\n" +
+            "rules:\n  - MATCH,PROXY\n...\n"
+        assertEquals(1, ConfigComposer.nodeCount(tricky))
+        val out = ConfigComposer.compose(tricky, settings)
+        assertNoDuplicateTopLevelKeys(out)
+        assertFalse(out.contains("\uFEFF"))
+        assertFalse(out.lines().any { it.trim() == "---" || it.trim() == "..." })
+        assertTrue(out.contains("hk.example.com"))
+        assertTrue(out.contains("MATCH,PROXY"))
+    }
+
+    @Test
+    fun validationOutputSanitizerRedactsUrlsAndCredentials() {
+        val raw = "level=fatal msg=\"fetch https://sub.example.com/api?token=abc123 failed secret: myTopSecret password=p123\""
+        val clean = com.mihomo.tproxy.core.CoreManager.sanitizeValidationOutput(raw)
+        assertFalse(clean.contains("sub.example.com"))
+        assertFalse(clean.contains("abc123"))
+        assertFalse(clean.contains("myTopSecret"))
+        assertFalse(clean.contains("p123"))
+        assertTrue(clean.contains("<url>"))
+        assertTrue(clean.contains("secret=<redacted>"))
+        assertTrue(clean.contains("password=<redacted>"))
+    }
+
     private fun dump(name: String, content: String) {
         val dir = File("build/test-configs").apply { mkdirs() }
         File(dir, name).writeText(content)

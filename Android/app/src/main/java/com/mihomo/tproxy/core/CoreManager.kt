@@ -17,6 +17,7 @@ class CoreManager(private val ctx: Context) {
         const val BIN = "$DIR/bin/mihomo"
         const val CONFIG = "$DIR/data/config.yaml"
         const val LOG = "$DIR/logs/core.log"
+        const val VALIDATE_LOG = "$DIR/logs/validate.log"
         const val CTL = "$DIR/ctl.sh"
 
         /**
@@ -33,6 +34,54 @@ class CoreManager(private val ctx: Context) {
         const val BOOT_SCRIPT = "/data/adb/service.d/99-mihomo-tproxy.sh"
 
         private val VERSION_RE = Regex("""v?(\d+\.\d+\.\d+)""")
+
+        /**
+         * Turns raw "mihomo -t" output into a one-line message. mihomo logs in
+         * logfmt, so the yaml error arrives as msg="...errors:\n  line 83: ..."
+         * with escaped newlines/quotes; plain multi-line output is joined too.
+         */
+        fun readableValidationError(out: String): String {
+            val lines = out.lines()
+            var idx = lines.indexOfFirst { it.contains("fatal", true) || it.contains("error", true) }
+            if (idx < 0) idx = lines.indexOfLast { it.isNotBlank() }
+            if (idx < 0) return ""
+            val parts = mutableListOf(lines[idx])
+            var next = idx + 1
+            while (parts.last().trimEnd().endsWith(":") && next < lines.size && parts.size < 4) {
+                if (lines[next].isNotBlank()) parts += lines[next]
+                next++
+            }
+            var s = parts.joinToString(" ").let { it.substringAfter("msg=", it) }.trim()
+            if (s.length >= 2 && s.startsWith("\"") && s.endsWith("\"")) s = s.substring(1, s.length - 1)
+            val b = StringBuilder()
+            var i = 0
+            while (i < s.length) {
+                val c = s[i]
+                if (c == '\\' && i + 1 < s.length) {
+                    when (s[i + 1]) {
+                        'n', 'r', 't' -> b.append(' ')
+                        '"' -> b.append('"')
+                        '\\' -> b.append('\\')
+                        else -> b.append(c).append(s[i + 1])
+                    }
+                    i += 2
+                    continue
+                }
+                b.append(c)
+                i++
+            }
+            return b.toString().replace(Regex("\\s+"), " ").trim()
+        }
+
+        private val URL_RE = Regex("""https?://\S+""", RegexOption.IGNORE_CASE)
+        private val CRED_RE = Regex("""(?i)\b(secret|password|uuid|token)\s*[:=]\s*\S+""")
+
+        /** Strips URLs and credential-like tokens before saving validation output for diagnostics. */
+        fun sanitizeValidationOutput(out: String): String =
+            out.replace(URL_RE, "<url>")
+                .replace(CRED_RE) { "${it.groupValues[1]}=<redacted>" }
+                .trim()
+                .take(4096)
     }
 
     private val stage: File by lazy {
@@ -237,6 +286,15 @@ class CoreManager(private val ctx: Context) {
         val r = RootShell.exec(BIN + " -t -d " + DIR + "/data -f " + DIR + "/data/.validate.yaml 2>&1", 45)
         val out = r.out.trim()
         val ok = out.contains("test is successful")
+        if (ok) {
+            RootShell.exec("rm -f $VALIDATE_LOG", 6)
+        } else {
+            val summary = sanitizeValidationOutput(readableValidationError(out)).ifBlank { "validation failed" }
+            val body = sanitizeValidationOutput(out)
+            val stamp = java.text.SimpleDateFormat("yyyy-MM-dd HH:mm:ss", java.util.Locale.US).format(java.util.Date())
+            val record = "[$stamp] $summary\n$body\n"
+            pushBytes(VALIDATE_LOG, record.toByteArray(), 0b110100100)
+        }
         return ok to out
     }
 

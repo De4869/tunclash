@@ -73,13 +73,13 @@ tunclash/
 
 | 文件 | 用途 |
 |---|---|
-| `TunClash-v1.6.1.apk` | Android 控制面板 App（内置一键安装内核与脚本） |
-| `TunClash-Module-v1.6.1.zip` | KernelSU / Magisk 模块（可选，含独立 WebUI，可脱离 App 运行） |
+| `TunClash-v1.6.2.apk` | Android 控制面板 App（内置一键安装内核与脚本） |
+| `TunClash-Module-v1.6.2.zip` | KernelSU / Magisk 模块（可选，含独立 WebUI，可脱离 App 运行） |
 
 ### 3.2 只装 App（推荐）
 
 ```bash
-adb install -r TunClash-v1.6.1.apk
+adb install -r TunClash-v1.6.2.apk
 ```
 
 1. 打开 App，在 KernelSU / Magisk 弹窗中授予 Root 权限（勾选记住）。
@@ -90,8 +90,8 @@ adb install -r TunClash-v1.6.1.apk
 ### 3.3 安装模块（可选）
 
 ```bash
-adb push TunClash-Module-v1.6.1.zip /data/local/tmp/
-adb shell su -c "ksud module install /data/local/tmp/TunClash-Module-v1.6.1.zip"
+adb push TunClash-Module-v1.6.2.zip /data/local/tmp/
+adb shell su -c "ksud module install /data/local/tmp/TunClash-Module-v1.6.2.zip"
 ```
 
 模块负责释放内核 / geo / `ctl.sh` 脚本、按 `/data/adb/mihomo_tproxy/auto_start` 开机拉起内核并提供 KernelSU WebUI；与 App 共用同一套运行时目录，状态双向同步。

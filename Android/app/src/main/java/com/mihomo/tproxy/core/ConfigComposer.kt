@@ -520,7 +520,7 @@ object ConfigComposer {
 
     /** One profile -> runnable config. Imported configs keep their own rules. */
     fun compose(raw: String, s: ProxySettings): String {
-        val text = ShareLinks.expand(raw)
+        val text = ShareLinks.expand(raw.removePrefix("\uFEFF")).removePrefix("\uFEFF")
         val isLinks = ShareLinks.looksLikeLinks(text)
         val nodes = if (isLinks) nodesOf(text) else nodesOf(text)
         if (isLinks) return buildConfig(dedupe(nodes), s)
