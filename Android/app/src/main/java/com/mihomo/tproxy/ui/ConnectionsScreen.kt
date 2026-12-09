@@ -70,12 +70,14 @@ fun ConnectionsScreen(
             }
         }.filter { conn ->
             filters.packageName.isBlank() || conn.packageName == filters.packageName ||
+                conn.appLabel == filters.packageName ||
                 conn.process.substringBefore(':') == filters.packageName
         }.filter { conn ->
             if (query.isBlank()) true
             else conn.displayHost.contains(query, true) || conn.destinationIp.contains(query, true) ||
                 conn.rule.contains(query, true) || conn.rulePayload.contains(query, true) ||
-                conn.process.contains(query, true) || conn.packageName.contains(query, true) ||
+                conn.appName.contains(query, true) || conn.process.contains(query, true) ||
+                conn.packageName.contains(query, true) ||
                 conn.uid?.toString() == query || conn.chains.any { it.contains(query, true) }
         }.toList()
     }
@@ -152,7 +154,9 @@ fun ConnectionsScreen(
             }
         }
         if (filters.packageName.isNotBlank()) {
-            Text("正在筛选：${filters.packageName} · ${filtered.size} 条", style = MaterialTheme.typography.labelSmall,
+            val activeLabel = apps.firstOrNull { (label, pkg) -> pkg.ifBlank { label } == filters.packageName }?.first
+                ?: filters.packageName
+            Text("正在筛选：$activeLabel · ${filtered.size} 条", style = MaterialTheme.typography.labelSmall,
                 color = cs.primary, modifier = Modifier.padding(vertical = 5.dp))
         } else Spacer(Modifier.height(6.dp))
 
@@ -204,8 +208,11 @@ private fun ConnectionRow(
     }.ifBlank { "—" }
     val appDetails = buildList {
         add(conn.appLabel)
-        if (conn.process.isNotBlank() && conn.process != conn.packageName) add(conn.process)
-        conn.uid?.let { add("UID $it") }
+        if (conn.packageName.isNotBlank() && conn.packageName != conn.appLabel) add(conn.packageName)
+        if (conn.process.isNotBlank() && conn.process != conn.packageName && conn.process != conn.appLabel) {
+            add(conn.process)
+        }
+        conn.uid?.takeIf { it > 0 }?.let { add("UID $it") }
     }.joinToString(" · ")
 
     Surface(Modifier.fillMaxWidth(), shape = RoundedCornerShape(20.dp), color = cs.surfaceContainerLow) {

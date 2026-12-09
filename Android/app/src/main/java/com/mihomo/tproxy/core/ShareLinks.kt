@@ -5,7 +5,7 @@ import java.net.URLDecoder
 import java.util.Base64
 
 /**
- * Converts vmess / vless / trojan / ss / hysteria2 / tuic share links into
+ * Converts vmess / vless / trojan / ss / hysteria2 / tuic / anytls share links into
  * Clash (mihomo) proxy YAML blocks, so every airport link actually works.
  */
 object ShareLinks {
@@ -16,7 +16,7 @@ object ShareLinks {
     fun isLink(s: String): Boolean =
         s.startsWith("vmess://") || s.startsWith("vless://") || s.startsWith("trojan://") ||
             s.startsWith("ss://") || s.startsWith("hysteria2://") || s.startsWith("hy2://") ||
-            s.startsWith("tuic://") || s.startsWith("hysteria://")
+            s.startsWith("tuic://") || s.startsWith("hysteria://") || s.startsWith("anytls://")
 
     /** Some airports hand out a base64 blob of share links. Unwrap it. */
     fun expand(text: String): String {
@@ -71,6 +71,7 @@ object ShareLinks {
             line.startsWith("hy2://") -> hysteria2(line.removePrefix("hy2://"))
             line.startsWith("hysteria://") -> hysteria(line.removePrefix("hysteria://"))
             line.startsWith("tuic://") -> tuic(line.removePrefix("tuic://"))
+            line.startsWith("anytls://") -> anytls(line.removePrefix("anytls://"))
             else -> null
         }
     }.getOrNull()
@@ -355,5 +356,44 @@ object ShareLinks {
         if (sni.isNotBlank()) extra += "sni: " + Yaml.quote(sni)
         if (q(query, "allow_insecure") == "1" || q(query, "insecure") == "1") extra += "skip-cert-verify: true"
         return sb(frag.ifBlank { host }, "tuic", host, port, extra)
+    }
+
+    private fun anytls(rest: String): String? {
+        val (body, frag) = nameAndFragment(rest)
+        val at = body.lastIndexOf('@')
+        if (at < 0) return null
+        val pwd = URLDecoder.decode(body.substring(0, at), "UTF-8")
+        val hostport = body.substring(at + 1).substringBefore('/').substringBefore('?')
+        val (host, port) = if (hostport.startsWith("[")) {
+            val close = hostport.indexOf(']')
+            if (close < 0) return null
+            val h = hostport.substring(1, close).trim()
+            val p = hostport.substring(close + 1).removePrefix(":").toIntOrNull() ?: 443
+            h to p
+        } else if (hostport.contains(':')) {
+            hostport.substringBeforeLast(':').trim() to (hostport.substringAfterLast(':').toIntOrNull() ?: 443)
+        } else {
+            hostport.trim() to 443
+        }
+        if (host.isBlank() || pwd.isBlank()) return null
+        val query = "https://x/?" + body.substringAfter('?', "")
+        val extra = mutableListOf<String>()
+        extra += "password: " + Yaml.quote(pwd)
+        extra += "udp: true"
+        val sni = q(query, "sni").ifBlank { q(query, "peer") }
+        if (sni.isNotBlank()) extra += "sni: " + Yaml.quote(sni)
+        val fp = q(query, "fp").ifBlank { q(query, "fingerprint") }
+        if (fp.isNotBlank()) extra += "client-fingerprint: " + Yaml.quote(fp)
+        val insecure = q(query, "insecure") == "1" || q(query, "allowInsecure") == "1" ||
+            q(query, "skip-cert-verify") == "1" || q(query, "insecure").equals("true", true)
+        if (insecure) extra += "skip-cert-verify: true"
+        val alpn = q(query, "alpn").split(',').map { it.trim() }.filter { it.isNotBlank() }
+        if (alpn.isNotEmpty()) {
+            extra += "alpn: [" + alpn.joinToString(", ") { Yaml.quote(it) } + "]"
+        }
+        q(query, "idle-session-check-interval").toIntOrNull()?.let { extra += "idle-session-check-interval: $it" }
+        q(query, "idle-session-timeout").toIntOrNull()?.let { extra += "idle-session-timeout: $it" }
+        q(query, "min-idle-session").toIntOrNull()?.let { extra += "min-idle-session: $it" }
+        return sb(frag.ifBlank { host }, "anytls", host, port, extra)
     }
 }

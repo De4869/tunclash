@@ -337,6 +337,27 @@ rules:
         assertTrue(clean.contains("password=<redacted>"))
     }
 
+    @Test
+    fun anytlsShareLinkProducesValidConfigAndAlwaysFindProcess() {
+        val raw = listOf(
+            "anytls://my%40pass@hk.example.com:8443/?sni=cdn.example.com&fp=chrome&insecure=1&alpn=h2,http/1.1&idle-session-timeout=30#%F0%9F%87%AD%F0%9F%87%B0%20AnyTLS%2001",
+            "anytls://p2@[2001:db8::1]:443?sni=v6.example.com#IPv6Node"
+        ).joinToString("\n")
+        assertTrue(ShareLinks.looksLikeLinks(raw))
+        assertEquals(2, ConfigComposer.nodeCount(raw))
+        val out = ConfigComposer.compose(raw, settings)
+        assertTrue(out.contains("find-process-mode: always"))
+        assertTrue(out.contains("type: anytls"))
+        assertTrue(out.contains("password: \"my@pass\""))
+        assertTrue(out.contains("sni: \"cdn.example.com\""))
+        assertTrue(out.contains("client-fingerprint: \"chrome\""))
+        assertTrue(out.contains("skip-cert-verify: true"))
+        assertTrue(out.contains("alpn: [\"h2\", \"http/1.1\"]"))
+        assertTrue(out.contains("idle-session-timeout: 30"))
+        assertTrue(out.contains("server: \"2001:db8::1\""))
+        dump("10-anytls.yaml", out)
+    }
+
     private fun dump(name: String, content: String) {
         val dir = File("build/test-configs").apply { mkdirs() }
         File(dir, name).writeText(content)

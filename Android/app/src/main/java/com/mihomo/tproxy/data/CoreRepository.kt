@@ -1264,12 +1264,62 @@ class CoreRepository(
         }
     }
 
+    private val uidAppCache = java.util.concurrent.ConcurrentHashMap<Int, Pair<String, String>>()
+    private val pkgLabelCache = java.util.concurrent.ConcurrentHashMap<String, String>()
+    @Volatile private var ensuredFindProcess = false
+
+    private fun appLabelForPackage(pkg: String): String {
+        if (pkg.isBlank()) return ""
+        pkgLabelCache[pkg]?.let { return it }
+        val label = runCatching {
+            val pm = app.packageManager
+            pm.getApplicationLabel(pm.getApplicationInfo(pkg, 0)).toString().trim()
+        }.getOrDefault("")
+        if (pkgLabelCache.size > 512) pkgLabelCache.clear()
+        pkgLabelCache[pkg] = label
+        return label
+    }
+
+    private fun resolveConnectionApp(uid: Int?, packageName: String): Pair<String, String> {
+        if (packageName.isNotBlank()) {
+            return packageName to appLabelForPackage(packageName)
+        }
+        if (uid == null || uid <= 0) return "" to ""
+        uidAppCache[uid]?.let { return it }
+        val resolved: Pair<String, String> = when (uid) {
+            1000 -> "" to "Android 系统"
+            1001 -> "" to "电话服务"
+            1051 -> "" to "系统 DNS"
+            1073 -> "" to "系统网络"
+            2000 -> "" to "ADB Shell"
+            else -> {
+                val pm = app.packageManager
+                val pkgs = runCatching { pm.getPackagesForUid(uid) }.getOrNull()
+                    ?: if (uid >= 100_000) runCatching { pm.getPackagesForUid(uid % 100_000) }.getOrNull() else null
+                val pkg = pkgs?.firstOrNull().orEmpty()
+                if (pkg.isNotBlank()) pkg to appLabelForPackage(pkg) else "" to ""
+            }
+        }
+        if (uidAppCache.size > 512) uidAppCache.clear()
+        uidAppCache[uid] = resolved
+        return resolved
+    }
+
     fun refreshConnections() {
+        if (!ensuredFindProcess && _coreState.value.coreRunning) {
+            val cur = api.configs()?.optString("find-process-mode").orEmpty()
+            if (cur.isNotBlank()) {
+                if (!cur.equals("always", ignoreCase = true)) {
+                    api.setFindProcessMode("always")
+                }
+                ensuredFindProcess = true
+            }
+        }
         val j = api.connections() ?: return
         val fallbackMem = if (j.optLong("memory", 0L) > 0L) 0L else {
             _connectionsState.value.memoryBytes.takeIf { it > 0L } ?: api.memoryInUseBytes()
         }
-        _connectionsState.value = parseConnectionsSnapshot(j, fallbackMem)
+        _connectionsState.value = parseConnectionsSnapshot(j, fallbackMem, ::resolveConnectionApp)
     }
 
     fun closeConnection(id: String) {

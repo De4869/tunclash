@@ -58,6 +58,7 @@ data class ActiveConnection(
     val startTime: String,
     val process: String = "",
     val packageName: String = "",
+    val appName: String = "",
     val uid: Int? = null
 ) {
     val displayHost: String
@@ -71,28 +72,54 @@ data class ActiveConnection(
         get() = chains.firstOrNull().orEmpty()
 
     val appLabel: String
-        get() = packageName.ifBlank { process.substringBefore(':').ifBlank { "未知应用" } }
+        get() = appName.ifBlank { packageName.ifBlank { process.substringBefore(':').ifBlank { "未知应用" } } }
 
     /** Only a valid Android package can be passed to the per-app settings API. */
     val proxyPackage: String?
-        get() = packageName.takeIf { it.matches(Regex("[A-Za-z][A-Za-z0-9_]*(\\.[A-Za-z0-9_]+)+")) }
+        get() = packageName.takeIf { it.matches(PKG_RE) }
 
     /** Normalizes mihomo's optional process metadata without trusting arbitrary JSON values. */
     companion object {
-        private fun safePackage(raw: String, process: String): String {
-            val candidate = raw.ifBlank { process.substringBefore(':') }.trim()
-            return if (candidate.matches(Regex("[A-Za-z][A-Za-z0-9_]*(\\.[A-Za-z0-9_]+)+"))) candidate else ""
+        internal val PKG_RE = Regex("[A-Za-z][A-Za-z0-9_]*(\\.[A-Za-z0-9_]+)+")
+        private val FILE_EXTS = setOf("apk", "so", "dex", "oat", "vdex", "odex", "jar", "zip", "sh", "bin", "exe", "elf")
+
+        private fun looksLikePackage(s: String): Boolean {
+            if (!s.matches(PKG_RE)) return false
+            if (s.startsWith("android.uid.", ignoreCase = true)) return false
+            val lastSeg = s.substringAfterLast('.').lowercase(Locale.US)
+            return lastSeg !in FILE_EXTS
+        }
+
+        internal fun safePackage(vararg candidates: String): String {
+            for (raw in candidates) {
+                val base = raw.substringBefore(':').trim()
+                if (looksLikePackage(base)) return base
+                // Android processPath may look like /data/app/.../com.foo.bar-xyz==/base.apk
+                if (base.contains('/')) {
+                    for (seg in base.split('/')) {
+                        val trimmed = seg.substringBefore('-').trim()
+                        if (looksLikePackage(trimmed)) return trimmed
+                    }
+                }
+            }
+            return ""
         }
 
         internal fun fromJson(o: JSONObject): ActiveConnection {
             val meta = o.optJSONObject("metadata") ?: JSONObject()
-            val process = meta.optString("process").trim().take(512)
+            val processPath = meta.optString("processPath").trim().take(512)
+            val rawProcess = meta.optString("process").trim().take(512)
             val rawPackage = meta.optString("package").ifBlank { meta.optString("packageName") }
+            val resolvedPkg = safePackage(rawPackage, rawProcess, processPath)
+            val process = rawProcess.ifBlank {
+                val leaf = processPath.substringAfterLast('/')
+                if (leaf.endsWith(".apk", true)) resolvedPkg else leaf
+            }
             val uid = when (val value = meta.opt("uid")) {
                 is Number -> value.toInt()
                 is String -> value.toIntOrNull()
                 else -> null
-            }?.takeIf { it >= 0 && it <= 1_000_000 }
+            }?.takeIf { it >= 0 }
             val chainsArr = o.optJSONArray("chains")
             val chains = if (chainsArr != null) {
                 List(chainsArr.length()) { idx -> chainsArr.optString(idx) }.filter { it.isNotBlank() }
@@ -105,7 +132,9 @@ data class ActiveConnection(
                 rule = o.optString("rule"), rulePayload = o.optString("rulePayload"),
                 chains = chains, upload = o.optLong("upload", 0L),
                 download = o.optLong("download", 0L), startTime = o.optString("start"),
-                process = process, packageName = safePackage(rawPackage, process), uid = uid
+                process = process,
+                packageName = resolvedPkg,
+                uid = uid
             )
         }
     }
@@ -248,8 +277,13 @@ internal fun maskIpAddress(ip: String): String {
 
 /**
  * Parses Mihomo's `GET /connections` snapshot JSON into structured UI state.
+ * [resolveApp] optionally maps `(uid, packageName)` to `(resolvedPackageName, displayAppName)`.
  */
-internal fun parseConnectionsSnapshot(json: JSONObject, fallbackMemoryBytes: Long = 0L): ConnectionsUiState {
+internal fun parseConnectionsSnapshot(
+    json: JSONObject,
+    fallbackMemoryBytes: Long = 0L,
+    resolveApp: ((uid: Int?, packageName: String) -> Pair<String, String>)? = null
+): ConnectionsUiState {
     val arr = json.optJSONArray("connections")
     val list = ArrayList<ActiveConnection>(arr?.length() ?: 0)
     var tcp = 0
@@ -257,8 +291,15 @@ internal fun parseConnectionsSnapshot(json: JSONObject, fallbackMemoryBytes: Lon
     if (arr != null) {
         for (i in 0 until arr.length()) {
             val o = arr.optJSONObject(i) ?: continue
-            val meta = o.optJSONObject("metadata")
-            val conn = runCatching { ActiveConnection.fromJson(o) }.getOrNull() ?: continue
+            val parsed = runCatching { ActiveConnection.fromJson(o) }.getOrNull() ?: continue
+            val conn = if (resolveApp != null) {
+                val (resolvedPkg, resolvedName) = resolveApp(parsed.uid, parsed.packageName)
+                val finalPkg = parsed.packageName.ifBlank { ActiveConnection.safePackage(resolvedPkg) }
+                parsed.copy(
+                    packageName = finalPkg,
+                    appName = resolvedName.ifBlank { parsed.appName }
+                )
+            } else parsed
             when (conn.network) {
                 "tcp" -> tcp++
                 "udp" -> udp++

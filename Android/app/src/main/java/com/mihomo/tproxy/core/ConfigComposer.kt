@@ -118,7 +118,9 @@ object ConfigComposer {
         b.append("tcp-concurrent: true\n")
         b.append("keep-alive-idle: 15\n")
         b.append("keep-alive-interval: 15\n")
-        b.append("find-process-mode: strict\n")
+        // Always resolve socket owner UID/process so active connections show real Android apps
+        // even when per-app routing uses TUN uid lists instead of PROCESS-NAME rules.
+        b.append("find-process-mode: always\n")
         b.append("external-controller: 127.0.0.1:9090\n")
         b.append("secret: ").append(Yaml.quote(s.secret)).append("\n")
         b.append("geodata-mode: false\n")

@@ -92,7 +92,7 @@ USECSV=$(echo $USED | tr ' ' ',')
   echo "tcp-concurrent: true"
   echo "keep-alive-idle: 15"
   echo "keep-alive-interval: 15"
-  echo "find-process-mode: strict"
+  echo "find-process-mode: always"
   echo "external-controller: 127.0.0.1:9090"
   echo "secret: \"$SECRET\""
   echo "geodata-mode: false"

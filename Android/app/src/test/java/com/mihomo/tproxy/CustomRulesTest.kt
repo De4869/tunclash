@@ -65,6 +65,39 @@ class CustomRulesTest {
     }
 
     @Test
+    fun connectionResolvesAppFromUidProcessPathAndDualAppUid() {
+        val raw = JSONObject("""{"connections":[
+          {"id":"1","rule":"GeoSite","rulePayload":"cn","chains":["DIRECT"],
+           "metadata":{"host":"mm.qq.com","network":"tcp","uid":10256,"process":"","processPath":""}},
+          {"id":"2","rule":"GeoSite","rulePayload":"cn","chains":["DIRECT"],
+           "metadata":{"host":"dual.qq.com","network":"tcp","uid":99910256,"process":"","processPath":""}},
+          {"id":"3","rule":"GeoSite","rulePayload":"cn","chains":["DIRECT"],
+           "metadata":{"host":"pay.alipay.com","network":"tcp","uid":0,"process":"","processPath":"/data/app/~~abc==/com.eg.android.AlipayGphone-xyz==/base.apk"}},
+          {"id":"4","rule":"GeoSite","rulePayload":"cn","chains":["DIRECT"],
+           "metadata":{"host":"time.android.com","network":"tcp","uid":1000,"process":"android.uid.system","processPath":"android.uid.system"}}
+        ]}""")
+        val snap = com.mihomo.tproxy.model.parseConnectionsSnapshot(raw) { uid, pkg ->
+            when {
+                pkg == "com.eg.android.AlipayGphone" -> pkg to "支付宝"
+                uid == 1000 -> "" to "Android 系统"
+                uid == 10256 || uid == 99910256 -> "com.tencent.mm" to "微信"
+                else -> "" to ""
+            }
+        }
+        assertEquals(4, snap.totalCount)
+        val byId = snap.connections.associateBy { it.id }
+        assertEquals("com.tencent.mm", byId["1"]?.proxyPackage)
+        assertEquals("微信", byId["1"]?.appLabel)
+        assertEquals(99910256, byId["2"]?.uid)
+        assertEquals("com.tencent.mm", byId["2"]?.proxyPackage)
+        assertEquals("微信", byId["2"]?.appLabel)
+        assertEquals("com.eg.android.AlipayGphone", byId["3"]?.proxyPackage)
+        assertEquals("支付宝", byId["3"]?.appLabel)
+        assertEquals(null, byId["4"]?.proxyPackage)
+        assertEquals("Android 系统", byId["4"]?.appLabel)
+    }
+
+    @Test
     fun mihomoCamelCaseRulesValidateAndDeduplicateWithCustomRules() {
         val mihomoTypes = listOf(
             "DomainSuffix" to "example.com",

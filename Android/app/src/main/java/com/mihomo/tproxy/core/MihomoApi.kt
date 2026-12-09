@@ -132,6 +132,9 @@ class MihomoApi(var secret: String = "mihomo-tproxy", var port: Int = 9090) {
     /** Flushes mihomo's DNS cache (keeps fake-ip mappings intact so active sockets don't lose domains). */
     fun flushDnsCache(): Boolean = request("POST", "/cache/dns/flush", null, 4000)
 
+    fun setFindProcessMode(mode: String): Boolean =
+        request("PATCH", "/configs", JSONObject().put("find-process-mode", mode).toString(), 4000)
+
     fun setMode(mode: String): Boolean =
         request("PATCH", "/configs", "{\"mode\":\"" + mode + "\"}")
 
