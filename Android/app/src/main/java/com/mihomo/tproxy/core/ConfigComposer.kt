@@ -85,17 +85,13 @@ object ConfigComposer {
 
     // ---------------------------------------------------------------- header
 
-    private fun dnsServers(s: ProxySettings): List<String> {
-        val primary = when (s.dnsPreset) {
-            "google" -> listOf("https://dns.google/dns-query", "8.8.8.8")
-            "cf" -> listOf("https://cloudflare-dns.com/dns-query", "1.1.1.1")
-            "custom" -> s.customDns.split(",", "\n").map { it.trim() }.filter { it.isNotBlank() }
-                .ifEmpty { listOf("https://dns.alidns.com/dns-query") }
-            else -> listOf("https://dns.alidns.com/dns-query", "https://doh.pub/dns-query")
-        }
-        // a domestic fallback keeps resolution alive when the chosen (foreign) DNS is unreachable
-        return (primary + listOf("https://dns.alidns.com/dns-query", "223.5.5.5")).distinct()
-    }
+    private fun dnsServers(s: ProxySettings): List<String> = when (s.dnsPreset) {
+        "google" -> listOf("https://dns.google/dns-query", "8.8.8.8")
+        "cf" -> listOf("https://cloudflare-dns.com/dns-query", "1.1.1.1")
+        "custom" -> s.customDns.split(",", "\n").map { it.trim() }.filter { it.isNotBlank() }
+            .ifEmpty { listOf("https://dns.alidns.com/dns-query", "223.5.5.5") }
+        else -> listOf("https://dns.alidns.com/dns-query", "https://doh.pub/dns-query", "223.5.5.5")
+    }.distinct()
 
     private fun header(s: ProxySettings): String {
         val dns = dnsServers(s)
@@ -158,7 +154,6 @@ object ConfigComposer {
         b.append("  respect-rules: true\n")
         b.append("  fake-ip-filter:\n")
         listOf(
-            "geosite:geolocation-!cn",
             "*.lan", "*.local", "*.localdomain", "localhost.ptlogin2.qq.com",
             "+.msftconnecttest.com", "+.msftncsi.com", "time.*.com", "ntp.*.com",
             "+.srv.nintendo.net", "+.stun.playstation.net", "xbox.*.microsoft.com",

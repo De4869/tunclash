@@ -1,5 +1,16 @@
 # Changelog
 
+## v1.6.4
+
+**修复**
+
+- 修复 KernelSU / SukiSU 模块管理器因跳转超时检测不到模块更新的问题，将 `updateJson` 改为单跳直达
+- 修复海外域名未走 Fake-IP 且与国内 DNS 并发抢答导致解析污染或超时的问题
+
+**优化**
+
+- 新增 `update.json` 与 `module.prop` 版本一致性自动校验并强制 `*.prop` 保持 `LF` 换行
+
 ## v1.6.3
 
 **修复**

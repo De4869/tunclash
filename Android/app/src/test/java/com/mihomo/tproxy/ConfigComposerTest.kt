@@ -358,6 +358,26 @@ rules:
         dump("10-anytls.yaml", out)
     }
 
+    @Test
+    fun foreignDomainsUseFakeIpAndOverseasDnsDoesNotRaceDomesticDns() {
+        val outGoogle = ConfigComposer.compose(clashSub, settings.copy(dnsPreset = "google"))
+        val filterSection = outGoogle.substringAfter("fake-ip-filter:").substringBefore("default-nameserver:")
+        assertFalse(filterSection.contains("geosite:geolocation-!cn"))
+        val nameserverSection = outGoogle.substringAfter("  nameserver:\n").substringBefore("  nameserver-policy:")
+        assertTrue(nameserverSection.contains("https://dns.google/dns-query"))
+        assertTrue(nameserverSection.contains("8.8.8.8"))
+        assertFalse(nameserverSection.contains("223.5.5.5"))
+        assertFalse(nameserverSection.contains("dns.alidns.com"))
+        // Domestic fallback stays in direct-nameserver and nameserver-policy
+        assertTrue(outGoogle.contains("direct-nameserver:\n    - 223.5.5.5"))
+        assertTrue(outGoogle.contains("\"geosite:cn,private\":"))
+
+        val outCf = ConfigComposer.compose(clashSub, settings.copy(dnsPreset = "cf"))
+        val cfSection = outCf.substringAfter("  nameserver:\n").substringBefore("  nameserver-policy:")
+        assertTrue(cfSection.contains("1.1.1.1"))
+        assertFalse(cfSection.contains("223.5.5.5"))
+    }
+
     private fun dump(name: String, content: String) {
         val dir = File("build/test-configs").apply { mkdirs() }
         File(dir, name).writeText(content)

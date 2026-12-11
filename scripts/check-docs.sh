@@ -44,7 +44,22 @@ for img in $(grep -o 'docs/img/[A-Za-z0-9._-]*' README.md | sort -u); do
   fi
 done
 
-# 5) Screenshots cannot be generated from code; warn when they lag the version.
+# 5) Keep root update.json strictly aligned with module.prop (used by direct raw updateJson channel).
+if [ -f "update.json" ] && [ -f "module/module.prop" ]; then
+  mod_vc=$(sed -n 's/^versionCode=//p' module/module.prop | tr -d ' \r\n')
+  upd_ver=$(sed -n 's/.*"version"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' update.json | head -n 1)
+  upd_vc=$(sed -n 's/.*"versionCode"[[:space:]]*:[[:space:]]*\([0-9]*\).*/\1/p' update.json | head -n 1)
+  if [ "$upd_ver" != "v$version" ]; then
+    echo "::error::update.json version ($upd_ver) != v$version"
+    fail=1
+  fi
+  if [ -n "$mod_vc" ] && [ "$upd_vc" != "$mod_vc" ]; then
+    echo "::error::update.json versionCode ($upd_vc) != module.prop versionCode ($mod_vc)"
+    fail=1
+  fi
+fi
+
+# 6) Screenshots cannot be generated from code; warn when they lag the version.
 marker="docs/img/.version"
 if [ -f "$marker" ]; then
   shot_version=$(tr -d ' \r\n' < "$marker")

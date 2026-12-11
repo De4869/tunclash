@@ -131,7 +131,6 @@ USECSV=$(echo $USED | tr ' ' ',')
   echo "  respect-rules: true"
   echo "  direct-nameserver-follow-policy: false"
   echo "  fake-ip-filter:"
-  echo "    - \"geosite:geolocation-!cn\""
   echo "    - \"*.lan\""
   echo "    - \"*.local\""
   echo "    - \"+.msftconnecttest.com\""
