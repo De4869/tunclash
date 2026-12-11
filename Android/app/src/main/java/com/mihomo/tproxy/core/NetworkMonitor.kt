@@ -22,7 +22,9 @@ data class NetworkSnapshot(
     val fingerprint: String,
     val transportLabel: String,
     val interfaceName: String = "",
-    val ssid: String? = null
+    val ssid: String? = null,
+    val ipv4: String = "",
+    val afterDrop: Boolean = false
 )
 
 object WifiPolicy {
@@ -104,18 +106,20 @@ class NetworkSwitchDebouncer(
             pendingJob?.cancel()
             pendingJob = scope.launch(Dispatchers.IO) {
                 delay(debounceMs)
+                var wasLost = false
                 val shouldRun = synchronized(lock) {
                     if (snapshot.fingerprint == lastCommitted) {
                         pendingJob = null
                         false
                     } else {
+                        wasLost = lastCommitted == LOST_SENTINEL
                         lastCommitted = snapshot.fingerprint
                         pendingJob = null
                         true
                     }
                 }
                 if (shouldRun) {
-                    onSwitch(snapshot)
+                    onSwitch(if (wasLost) snapshot.copy(afterDrop = true) else snapshot)
                 }
             }
         }
@@ -185,16 +189,21 @@ object NetworkRecovery {
         transportLabel: String,
         interfaceName: String = "",
         probeTimeoutMs: Int = 2000,
-        softReloadPath: String = ""
+        softReloadPath: String = "",
+        forceSameInterface: Boolean = false,
+        lastHandledToken: String? = null,
+        uplinkToken: String = ""
     ): NetworkRecoveryResult = coroutineScope {
         val t0 = System.nanoTime()
-        // If root-side ctl.sh netwatch already rebound Mihomo to this exact uplink while the app
-        // was backgrounded/frozen, skip duplicate connection drops and stale in-app banners.
+        // If root-side ctl.sh netwatch already rebound Mihomo to this exact uplink (interface + IP)
+        // while the app was backgrounded/frozen, skip duplicate drops. Never skip when the IP changed
+        // on the same interface (e.g. Wi-Fi A -> Wi-Fi B) or after a link drop.
         val physical = isPhysicalUplink(interfaceName)
         val liveCfg = api.configs()
-        if (physical) {
+        if (physical && !forceSameInterface) {
             val liveIface = liveCfg?.optString("interface-name").orEmpty()
-            if (liveIface == interfaceName) {
+            val tokenMatches = lastHandledToken == null || uplinkToken.isBlank() || lastHandledToken == uplinkToken
+            if (liveIface == interfaceName && tokenMatches) {
                 val elapsedMs = ((System.nanoTime() - t0) / 1_000_000L).coerceAtLeast(1L)
                 return@coroutineScope NetworkRecoveryResult(
                     transportLabel = transportLabel,
@@ -372,6 +381,7 @@ class NetworkMonitor @Suppress("MissingPermission") constructor(
     private fun emit(network: Network, caps: NetworkCapabilities?, lp: LinkProperties?) {
         val label = transportLabel(caps)
         val iface = lp?.interfaceName.orEmpty()
+        val ipv4 = primaryIpv4(lp)
         val addrs = lp?.linkAddresses
             ?.mapNotNull { it.address?.hostAddress }
             ?.sorted()
@@ -385,10 +395,17 @@ class NetworkMonitor @Suppress("MissingPermission") constructor(
                 fingerprint = fp,
                 transportLabel = label,
                 interfaceName = iface,
-                ssid = ssid
+                ssid = ssid,
+                ipv4 = ipv4
             )
         )
     }
+
+    private fun primaryIpv4(lp: LinkProperties?): String = lp?.linkAddresses
+        ?.mapNotNull { it.address as? java.net.Inet4Address }
+        ?.firstOrNull { !it.isLoopbackAddress && !it.isLinkLocalAddress }
+        ?.hostAddress
+        .orEmpty()
 
     private fun currentSsid(caps: NetworkCapabilities?): String? {
         if (caps?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) != true) return null
@@ -417,12 +434,14 @@ class NetworkMonitor @Suppress("MissingPermission") constructor(
         val lp = runCatching { manager.getLinkProperties(network) }.getOrNull()
         val label = transportLabel(caps)
         val iface = lp?.interfaceName.orEmpty()
+        val ipv4 = primaryIpv4(lp)
         val ssid = currentSsid(caps)
         return NetworkSnapshot(
             fingerprint = "startup|$network|$label|$iface|${ssid.orEmpty()}",
             transportLabel = label,
             interfaceName = iface,
-            ssid = ssid
+            ssid = ssid,
+            ipv4 = ipv4
         )
     }
 

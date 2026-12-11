@@ -246,6 +246,7 @@ class CoreRepository(
         if (!core.status()) core.cleanupStaleRouting()
         if (!ensureInstalled()) return
         core.syncNotifyFlag(settingsRepo.settings.value.notifyNetworkSwitch)
+        core.syncTetherMode(settingsRepo.settings.value.tetherMode, applyNow = core.status())
         refreshStatus()
         if (isForeground) {
             startStreams()
@@ -366,17 +367,29 @@ class CoreRepository(
         val transportLabel = effectiveSnapshot.transportLabel
         val interfaceName = effectiveSnapshot.interfaceName
         if (!_coreState.value.coreRunning && api.version() == null) return
+        val lastHandled = core.readLastUplink()
+        val uplinkToken = if (interfaceName.isNotBlank()) "$interfaceName|${effectiveSnapshot.ipv4}" else ""
         // Only allow targeted QUIC soft-reload when no config write is currently in progress.
         val lockedForReload = engineMutex.tryLock()
+        val reloadPath = if (lockedForReload) core.prepareReloadConfig(interfaceName) else ""
         val res = try {
             NetworkRecovery.recover(
                 api = api,
                 transportLabel = transportLabel,
                 interfaceName = interfaceName,
-                softReloadPath = if (lockedForReload) CoreManager.CONFIG else ""
+                softReloadPath = reloadPath,
+                forceSameInterface = effectiveSnapshot.afterDrop,
+                lastHandledToken = lastHandled.ifBlank { null },
+                uplinkToken = uplinkToken
             )
         } finally {
-            if (lockedForReload) engineMutex.unlock()
+            if (lockedForReload) {
+                core.cleanupReloadConfig()
+                engineMutex.unlock()
+            }
+        }
+        if (!res.alreadyHandled && uplinkToken.isNotBlank()) {
+            core.writeLastUplink(uplinkToken)
         }
         applyNetworkPolicy(effectiveSnapshot)
         refreshProxies()
@@ -580,6 +593,7 @@ class CoreRepository(
         if (api.version() == null && !core.status()) {
             val yaml = profileRepo.composeActive(::resolveUids)
             if (!writeValidated(yaml)) return false
+            core.syncTetherMode(settingsRepo.settings.value.tetherMode, applyNow = false)
             val r = core.start()
             if (!r.ok) {
                 emitMessage("启动失败: " + r.message)
@@ -602,6 +616,9 @@ class CoreRepository(
             core.clearPauseFlag()
             // Bind the live uplink before anything dials; see ensureUplinkBound().
             bindPhysicalUplink()
+            networkMonitor.currentSnapshot()?.let { snap ->
+                if (snap.interfaceName.isNotBlank()) core.writeLastUplink("${snap.interfaceName}|${snap.ipv4}")
+            }
             val mode = desiredMode()
             api.setMode(mode)
             _coreState.update { it.copy(startedAt = System.currentTimeMillis(), paused = false, mode = mode) }
@@ -794,6 +811,22 @@ class CoreRepository(
             prevSettings.nonWifiMode != s.nonWifiMode
         ) manualModeOverride = false
         val running = api.version() != null || core.status()
+        val tetherOnlyChange = prevSettings.copy(tetherMode = s.tetherMode) == s &&
+            !(s.perAppEnabled && s.perAppWhitelist)
+        if (tetherOnlyChange) {
+            settingsRepo.updateSettings(s)
+            if (core.binaryExists() || running) {
+                core.syncTetherMode(s.tetherMode, applyNow = running)
+            }
+            emitMessage(
+                when (s.tetherMode) {
+                    "proxy" -> "热点/USB 共享已设为共享代理"
+                    "bypass" -> "热点/USB 共享已设为绕过直连"
+                    else -> "热点/USB 共享适配已关闭"
+                }
+            )
+            return@withLock true
+        }
         val previous = if (running) core.readConfig() else ""
         // Without an installed core there is nothing to validate against; settings
         // must still be savable before the first install.
@@ -808,20 +841,51 @@ class CoreRepository(
         if (!writeValidated(yaml)) return@withLock false
         if (!running) {
             settingsRepo.updateSettings(s)
+            core.syncTetherMode(s.tetherMode, applyNow = false)
             emitMessage("设置已保存，启动内核后生效")
             return@withLock true
         }
-        if (api.reloadConfig(CoreManager.CONFIG)) {
+        val uplink = NetworkRecovery.currentUplinkInterface(app)
+        val reloadPath = core.prepareReloadConfig(uplink)
+        val reloaded = try {
+            api.reloadConfig(reloadPath)
+        } finally {
+            core.cleanupReloadConfig()
+        }
+        if (reloaded) {
             settingsRepo.updateSettings(s)
             bindPhysicalUplink()
-            if (prevSettings.ipv6 != s.ipv6) core.syncIpv6()
+            core.syncIpv6()
+            core.syncTetherMode(s.tetherMode, applyNow = true)
+            val dnsOrFakeIpChanged = prevSettings.dnsPreset != s.dnsPreset ||
+                prevSettings.customDns != s.customDns ||
+                prevSettings.ipv6 != s.ipv6 ||
+                prevSettings.adBlock != s.adBlock
+            val routingChanged = dnsOrFakeIpChanged ||
+                prevSettings.rulePreset != s.rulePreset ||
+                prevSettings.perAppEnabled != s.perAppEnabled ||
+                prevSettings.perAppWhitelist != s.perAppWhitelist ||
+                prevSettings.perAppPackages != s.perAppPackages ||
+                prevSettings.customRulesTop != s.customRulesTop ||
+                prevSettings.customRulesBottom != s.customRulesBottom
+            if (routingChanged) {
+                api.closeAllConnections()
+                api.flushDnsCache()
+            }
+            if (dnsOrFakeIpChanged) {
+                api.flushFakeIpCache()
+            }
             if (settingsRepo.paused.value) api.setMode("direct") else applyCurrentNetworkPolicy()
             emitMessage("配置已热重载")
             return@withLock true
         }
         // Keep the running and persisted configuration aligned. The new settings
         // are committed only after a successful hot reload, never merely queued.
-        val recovered = previousConfigRestore(previous) && api.reloadConfig(CoreManager.CONFIG)
+        val recovered = previousConfigRestore(previous) && run {
+            val rollbackPath = core.prepareReloadConfig(uplink)
+            try { api.reloadConfig(rollbackPath) } finally { core.cleanupReloadConfig() }
+        }
+        if (recovered) bindPhysicalUplink()
         emitMessage(
             if (recovered) "热重载失败，修改未保存；已恢复上一份可用配置"
             else "热重载失败，修改未保存；请重启内核后再试"
@@ -854,7 +918,13 @@ class CoreRepository(
                         emitMessage("切换失败：新配置未通过校验，已保留原配置")
                         return@withLock
                     }
-                    val reloaded = api.reloadConfig(CoreManager.CONFIG)
+                    val uplink = NetworkRecovery.currentUplinkInterface(app)
+                    val reloadPath = core.prepareReloadConfig(uplink)
+                    val reloaded = try {
+                        api.reloadConfig(reloadPath)
+                    } finally {
+                        core.cleanupReloadConfig()
+                    }
                     delay(600)
                     if (!reloaded) {
                         expectingStop = true
@@ -867,8 +937,14 @@ class CoreRepository(
                     }
                     settingsRepo.setPaused(false)
                     core.clearPauseFlag()
-                    // Reload path clears interface-name; re-pin it before reporting success.
-                    if (reloaded) bindPhysicalUplink()
+                    // Reload path can clear interface-name; re-pin and sync IPv6/tether rules.
+                    if (reloaded) {
+                        bindPhysicalUplink()
+                        core.syncIpv6()
+                        core.syncTetherMode(settingsRepo.settings.value.tetherMode, applyNow = true)
+                        api.closeAllConnections()
+                        api.flushDnsCache()
+                    }
                     val mode = desiredMode()
                     val modeApplied = api.setMode(mode)
                     delay(300)
@@ -1035,7 +1111,11 @@ class CoreRepository(
                     "echo running=\$(sh \$D/ctl.sh status 2>/dev/null); " +
                     "echo rules=\$(ip rule show 2>/dev/null | grep -c 'lookup 2022'); " +
                     "echo routes=\$(ip route show table 2022 2>/dev/null | wc -l | tr -d ' '); " +
-                    "echo tun=\$(ip -o link show 2>/dev/null | cut -d: -f2 | cut -d@ -f1 | grep -E '^(tun|utun|wg|sing)' | tr '\\n' ','); " +
+                    "echo tun=\$(ip -o link show 2>/dev/null | cut -d: -f2 | cut -d@ -f1 | tr -d ' ' | grep -E '^(tun|utun|wg|sing)' | grep -vx 'tunl0' | tr '\\n' ','); " +
+                    "echo tmode=\$(cat \$D/tether_mode 2>/dev/null || echo proxy); " +
+                    "echo tif=\$({ ip rule show 2>/dev/null; ip -6 rule show 2>/dev/null; } | grep -E '^(1[89][0-9]{3}|2[01][0-9]{3}):' | sed -n 's/.* iif \\([^ ]*\\).*/\\1/p' | grep -Ev '^(lo|mihomo0|tun|utun|dummy|abd_)' | sort -u | tr '\\n' ','); " +
+                    "echo ipv6blk=\$(ip6tables -C OUTPUT -o mihomo0 -j REJECT --reject-with icmp6-port-unreachable 2>/dev/null && echo active || echo off); " +
+                    "echo abd=\$({ ip link show abd_dns >/dev/null 2>&1 || pgrep -x abd >/dev/null 2>&1; } && echo running || echo none); " +
                     "echo logkb=\$(( \$(wc -c < \$D/logs/core.log 2>/dev/null || echo 0) / 1024 )); " +
                     "echo backup=\$(test -s \$D/bin/mihomo.prev.gz && echo yes || echo no); " +
                     "echo ctl=\$(sha256sum \$D/ctl.sh 2>/dev/null | cut -c1-12); " +
@@ -1046,6 +1126,14 @@ class CoreRepository(
                 val i = line.indexOf('=')
                 if (i <= 0) null else line.substring(0, i) to line.substring(i + 1).trim()
             }.toMap()
+            val tetherModeLabel = when (kv["tmode"].orEmpty().ifBlank { settingsRepo.settings.value.tetherMode }) {
+                "bypass" -> "绕过直连 (bypass)"
+                "off" -> "关闭 (off)"
+                else -> "共享代理 (proxy)"
+            }
+            val tetherIfaces = kv["tif"].orEmpty().trimEnd(',')
+            val tetherRow = if (tetherIfaces.isBlank()) "$tetherModeLabel · 未开启热点/USB共享"
+                else "$tetherModeLabel · 活动网卡: $tetherIfaces"
             val rows = buildList {
                 add("应用版本" to BuildConfig.VERSION_NAME)
                 add("内核版本" to kv["core"].orEmpty().ifBlank { core.installedVersion().ifBlank { "-" } })
@@ -1053,9 +1141,12 @@ class CoreRepository(
                 add("内置内核" to bundledCoreVersion)
                 add("Android 当前网络" to uplink.ifBlank { "-" })
                 add("内核绑定网卡" to bound.ifBlank { "未绑定（依赖自动探测）" })
+                add("热点 / USB 共享" to tetherRow)
+                add("IPv6 隧道拦截" to if (kv["ipv6blk"] == "active") "已生效（防 IPv6 卡顿，不影响 VoLTE）" else "未启用")
                 add("策略规则数（table 2022）" to kv["rules"].orEmpty())
                 add("路由数（table 2022）" to kv["routes"].orEmpty())
-                add("其它 TUN 设备" to kv["tun"].orEmpty().ifBlank { "无" })
+                add("其它 TUN 设备" to kv["tun"].orEmpty().trimEnd(',').ifBlank { "无" })
+                add("第三方广告拦截" to if (kv["abd"] == "running") "ADBlocker 运行中（兼容共存）" else "无")
                 add("内核日志大小" to (kv["logkb"]?.toLongOrNull()?.let { "${it} KB" } ?: "-"))
                 add("回滚备份" to if (kv["backup"] == "yes") "已保留" else "无")
                 add("ctl.sh 校验值" to kv["ctl"].orEmpty())

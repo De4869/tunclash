@@ -34,6 +34,7 @@ data class ProxySettings(
     val dnsPreset: String = "cn",           // cn | google | cf | custom
     val customDns: String = "",
     val ipv6: Boolean = false,
+    val tetherMode: String = "proxy",       // proxy | bypass | off
     val tunStack: String = "mixed",         // mixed | gvisor | system
     val mtu: Int = 9000,
     val logLevel: String = "info",

@@ -60,10 +60,12 @@ class SettingsRepositoryTest {
         assertEquals("Airport A", repo.profiles.value.first().name)
 
         // Mutations persist through DataStore
-        repo.updateSettings(repo.settings.value.copy(dynamicColor = false, mode = "rule"))
+        assertEquals("proxy", repo.settings.value.tetherMode)
+        repo.updateSettings(repo.settings.value.copy(dynamicColor = false, mode = "rule", tetherMode = "bypass"))
         delay(150)
         assertEquals(false, repo.settings.value.dynamicColor)
         assertEquals("rule", repo.settings.value.mode)
+        assertEquals("bypass", repo.settings.value.tetherMode)
     }
 
     @Test
@@ -84,9 +86,10 @@ class SettingsRepositoryTest {
         assertEquals(2, merged.getOrThrow().first.nodeCount)
         assertEquals(2, merged.getOrThrow().second)
 
-        val adRes = profileRepo.addAdSource("https://example.com/ad.list", "classical", "text")
+        val adRes = profileRepo.addAdSource("https://example.com/ad.list", "classical", "text", "AWAvenue")
         assertTrue(adRes.isSuccess)
         assertEquals(1, settingsRepo.settings.value.adSources.size)
+        assertEquals("AWAvenue", settingsRepo.settings.value.adSources.first().name)
         profileRepo.removeAdSource(0)
         assertEquals(0, settingsRepo.settings.value.adSources.size)
     }

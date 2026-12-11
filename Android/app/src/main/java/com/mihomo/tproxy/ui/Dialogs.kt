@@ -16,7 +16,9 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.AssistChip
@@ -25,6 +27,7 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -35,6 +38,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.unit.dp
 import com.mihomo.tproxy.model.ProxySettings
 import com.mihomo.tproxy.vm.SettingsViewModel
@@ -147,26 +151,57 @@ fun ChoiceDialog(
     )
 }
 
+private data class AdRulePreset(
+    val label: String,
+    val url: String,
+    val behavior: String,
+    val format: String
+)
+
 @Composable
 fun AdSourcesDialog(settings: ProxySettings, vm: SettingsViewModel, onDismiss: () -> Unit) {
     var url by remember { mutableStateOf("") }
-    var behavior by remember { mutableStateOf("classical") }
-    var format by remember { mutableStateOf("text") }
+    var presetName by remember { mutableStateOf("") }
+    var behavior by remember { mutableStateOf("domain") }
+    var format by remember { mutableStateOf("yaml") }
     val cs = MaterialTheme.colorScheme
     val status = LocalStatusColors.current
+    val uriHandler = LocalUriHandler.current
 
     val presets = listOf(
-        Triple("ACL4SSR · BanAD", "https://gh-proxy.com/https://raw.githubusercontent.com/ACL4SSR/ACL4SSR/master/Clash/BanAD.list", "classical"),
-        Triple("ACL4SSR · 程序广告", "https://gh-proxy.com/https://raw.githubusercontent.com/ACL4SSR/ACL4SSR/master/Clash/BanProgramAD.list", "classical")
+        AdRulePreset(
+            "AWAvenue · 秋风广告规则",
+            "https://gh-proxy.com/https://raw.githubusercontent.com/TG-Twilight/AWAvenue-Ads-Rule/main/Filters/AWAvenue-Ads-Rule-Clash.yaml",
+            "domain",
+            "yaml"
+        ),
+        AdRulePreset(
+            "anti-AD · 去广告",
+            "https://anti-ad.net/clash.yaml",
+            "domain",
+            "yaml"
+        ),
+        AdRulePreset(
+            "ACL4SSR · BanAD",
+            "https://gh-proxy.com/https://raw.githubusercontent.com/ACL4SSR/ACL4SSR/master/Clash/BanAD.list",
+            "classical",
+            "text"
+        ),
+        AdRulePreset(
+            "ACL4SSR · 程序广告",
+            "https://gh-proxy.com/https://raw.githubusercontent.com/ACL4SSR/ACL4SSR/master/Clash/BanProgramAD.list",
+            "classical",
+            "text"
+        )
     )
 
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text("在线广告规则") },
         text = {
-            Column {
+            Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
                 Text(
-                    "mihomo 会定期拉取规则并 REJECT 命中域名",
+                    "mihomo 会定期拉取规则并 REJECT 命中域名；如需更深度的应用内去广告可配合 ADBlocker 模块共存",
                     style = MaterialTheme.typography.bodySmall,
                     color = cs.onSurfaceVariant
                 )
@@ -175,17 +210,22 @@ fun AdSourcesDialog(settings: ProxySettings, vm: SettingsViewModel, onDismiss: (
                     modifier = Modifier.horizontalScroll(rememberScrollState()),
                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    presets.forEach { (label, u, b) ->
+                    presets.forEach { preset ->
                         AssistChip(
-                            onClick = { url = u; behavior = b; format = "text" },
-                            label = { Text(label, style = MaterialTheme.typography.labelSmall) }
+                            onClick = {
+                                url = preset.url
+                                presetName = preset.label
+                                behavior = preset.behavior
+                                format = preset.format
+                            },
+                            label = { Text(preset.label, style = MaterialTheme.typography.labelSmall) }
                         )
                     }
                 }
                 Spacer(Modifier.height(8.dp))
                 OutlinedTextField(
                     value = url,
-                    onValueChange = { url = it },
+                    onValueChange = { url = it; presetName = "" },
                     placeholder = { Text("规则地址（http/https）") },
                     singleLine = true,
                     shape = RoundedCornerShape(14.dp),
@@ -232,14 +272,50 @@ fun AdSourcesDialog(settings: ProxySettings, vm: SettingsViewModel, onDismiss: (
                         }
                     }
                 }
+                Spacer(Modifier.height(10.dp))
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = cs.surfaceContainerLow,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(14.dp))
+                        .clickable {
+                            runCatching { uriHandler.openUri("https://github.com/lihenggui/ADBlocker") }
+                        }
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(Modifier.weight(1f)) {
+                            Text(
+                                "深度应用去广告推荐 · ADBlocker",
+                                style = MaterialTheme.typography.labelLarge,
+                                color = cs.primary
+                            )
+                            Text(
+                                "开源 Root 模块（by lihenggui），兼容共存 · GitHub",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = cs.onSurfaceVariant
+                            )
+                        }
+                        Icon(
+                            Icons.AutoMirrored.Rounded.OpenInNew,
+                            contentDescription = null,
+                            tint = cs.primary,
+                            modifier = Modifier.size(16.dp)
+                        )
+                    }
+                }
             }
         },
         confirmButton = {
             Button(
                 enabled = url.isNotBlank(),
                 onClick = {
-                    vm.addAdSource(url, behavior, format)
+                    vm.addAdSource(url, behavior, format, presetName)
                     url = ""
+                    presetName = ""
                 }
             ) { Text("添加") }
         },

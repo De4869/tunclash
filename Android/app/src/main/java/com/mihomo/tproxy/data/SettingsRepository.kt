@@ -179,6 +179,7 @@ class SettingsRepository(
                 dnsPreset = j.optString("dnsPreset", "cn"),
                 customDns = j.optString("customDns", ""),
                 ipv6 = j.optBoolean("ipv6", false),
+                tetherMode = j.optString("tetherMode", "proxy").takeIf { it in setOf("proxy", "bypass", "off") } ?: "proxy",
                 tunStack = j.optString("tunStack", "mixed"),
                 mtu = j.optInt("mtu", 9000),
                 logLevel = j.optString("logLevel", "info"),
@@ -227,6 +228,7 @@ class SettingsRepository(
             j.put("dnsPreset", v.dnsPreset)
             j.put("customDns", v.customDns)
             j.put("ipv6", v.ipv6)
+            j.put("tetherMode", v.tetherMode)
             j.put("tunStack", v.tunStack)
             j.put("mtu", v.mtu)
             j.put("logLevel", v.logLevel)

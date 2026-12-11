@@ -37,7 +37,8 @@
 | **节点整合** | 多个订阅一键合并，按 `类型+服务器+端口+凭据` 去重、重名自动消歧，自动按地区分组（港/台/日/新/美…）；支持关键词过滤（内置过滤「剩余流量 / 官网 / 试用」等非节点条目预设） |
 | **自动选优** | 并发逐个测试叶子节点延迟（可取消、带实时进度），兼容第三方自定义主策略组名；同时提供 ♻️自动选择 / 🔯故障转移 / ⚖️负载均衡 策略组 |
 | **平台检测** | 一键并行探测 Google / YouTube / ChatGPT / GitHub / Netflix / Telegram / X / Spotify / Instagram / 百度（直连），展示出口信息（支持隐私遮罩）与各平台延迟 |
-| **在线广告规则** | 内置 `GEOSITE,category-ads-all`，支持导入任意 mihomo `rule-provider`（内置 ACL4SSR BanAD / 程序广告预设），展示规则源条数与上次更新时间，支持手动刷新与 6/12/24/48 小时自动更新 |
+| **热点 / USB 共享** | 开启代理后自动识别手机热点、USB 与蓝牙共享网卡，默认将下挂设备流量透明接入代理（含 DNS 防污染与 IPv6 快速回退），也可在「设置 → 网络」切换为绕过直连或关闭 |
+| **在线广告规则** | 内置 `GEOSITE,category-ads-all`，支持导入任意 mihomo `rule-provider`（内置 AWAvenue 秋风 / anti-AD / ACL4SSR 预设），支持定时更新；同时兼容开源 Root 去广告模块 [ADBlocker](https://github.com/lihenggui/ADBlocker) 共存运行 |
 | **不重启启停与热重载** | 暂停 / 恢复仅通过 `PATCH /configs` 切换运行模式，内核不退出；换订阅、改 DNS、改分应用名单、改规则与 IPv6 开关均通过 `PUT /configs` 热重载生效 |
 | **场景策略** | 按 Wi-Fi 名称（SSID）自动切换模式（Android 12+ 位置信息 + Root 兜底读取，支持一键把当前 Wi-Fi 加入白/黑名单）：黑名单走直连、白名单走代理；非 Wi-Fi 支持规则 / 全局 / 直连三选一；修改策略不断流 |
 | **自动化** | 在设置中开启「允许外部控制」后，支持 `tunclash://start|stop|pause|resume|switch?mode=` 深链与 `com.mihomo.tproxy.action.AUTOMATION` 广播，便于 Tasker / MacroDroid 联动（默认关闭） |
@@ -73,13 +74,13 @@ tunclash/
 
 | 文件 | 用途 |
 |---|---|
-| `TunClash-v1.6.4.apk` | Android 控制面板 App（内置一键安装内核与脚本） |
-| `TunClash-Module-v1.6.4.zip` | KernelSU / Magisk 模块（可选，含独立 WebUI，可脱离 App 运行） |
+| `TunClash-v1.6.5.apk` | Android 控制面板 App（内置一键安装内核与脚本） |
+| `TunClash-Module-v1.6.5.zip` | KernelSU / Magisk 模块（可选，含独立 WebUI，可脱离 App 运行） |
 
 ### 3.2 只装 App（推荐）
 
 ```bash
-adb install -r TunClash-v1.6.4.apk
+adb install -r TunClash-v1.6.5.apk
 ```
 
 1. 打开 App，在 KernelSU / Magisk 弹窗中授予 Root 权限（勾选记住）。
@@ -90,8 +91,8 @@ adb install -r TunClash-v1.6.4.apk
 ### 3.3 安装模块（可选）
 
 ```bash
-adb push TunClash-Module-v1.6.4.zip /data/local/tmp/
-adb shell su -c "ksud module install /data/local/tmp/TunClash-Module-v1.6.4.zip"
+adb push TunClash-Module-v1.6.5.zip /data/local/tmp/
+adb shell su -c "ksud module install /data/local/tmp/TunClash-Module-v1.6.5.zip"
 ```
 
 模块负责释放内核 / geo / `ctl.sh` 脚本、按 `/data/adb/mihomo_tproxy/auto_start` 开机拉起内核并提供 KernelSU WebUI；与 App 共用同一套运行时目录，状态双向同步。
@@ -174,6 +175,9 @@ cd Android && ./gradlew assembleDebug
 **Q：内网 / 自签名证书订阅导入失败？**
 - `http://` 订阅已直接支持，`https://` 正常证书无需额外配置。
 - 自签名证书的 `https://` 订阅：可在「设置 → 网络 → 跳过订阅证书校验」或 WebUI 订阅页对应开关中开启（仅作用于订阅下载，不影响节点 TLS 校验，默认关闭）。
+
+**Q：想更彻底地拦截应用内 / 开屏广告，可以搭配 ADBlocker 吗？**
+可以。TunClash 内置广告拦截（默认关闭）负责轻量的域名级拦截；如需更深度的 HTTP/HTTPS 级应用去广告，推荐搭配开源 Root 模块 **[ADBlocker](https://github.com/lihenggui/ADBlocker)**（作者 [@lihenggui](https://github.com/lihenggui)）使用。两者机制互补、可直接共存，TunClash 已自动识别 `ADBlocker`（`abd_dns`）并在「设置 → 诊断」中展示共存状态。
 
 **Q：与其它 VPN / 代理 App 冲突吗？**
 本方案不占系统 VPN 槽位，但其它 VPN 开启后会抢占系统路由导致流量无法进入 `mihomo0`。使用前请关闭其它代理 / VPN 类应用。
@@ -264,5 +268,7 @@ WebUI 基于「网页 + Shell + REST API」，轻量且无需安装客户端；�
 - **[MagicNet](https://github.com/LIghtJUNction/MagicNet)** —— Root 级 TUN 不占 VPN 槽位的早期实践参考
 - **[NetProxy-Magisk](https://github.com/Fanju6/NetProxy-Magisk)** —— 同类透明代理方案参考
 - **[KernelSU](https://github.com/tiann/KernelSU)** / **[SukiSU Ultra](https://github.com/SukiSU-Ultra/SukiSU-Ultra)** —— 模块与 WebUI 运行环境
+- **[ADBlocker](https://github.com/lihenggui/ADBlocker)**（[@lihenggui](https://github.com/lihenggui)）—— 开源 Root 级应用去广告模块（兼容共存推荐）
+- **[AWAvenue-Ads-Rule](https://github.com/TG-Twilight/AWAvenue-Ads-Rule)** / **[anti-AD](https://github.com/privacy-protection-tools/anti-AD)** —— 内置在线广告规则预设来源
 - **[Jetpack Compose](https://developer.android.com/jetpack/compose)** —— Android 客户端 UI 框架
 - 以及所有提交 issue、参与测试与反馈建议的用户与开发者。

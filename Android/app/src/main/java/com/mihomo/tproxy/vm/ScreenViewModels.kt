@@ -243,8 +243,8 @@ class SettingsViewModel(
     fun restartCore() = coreRepo.restartCore()
     fun stopCore() = coreRepo.stopCore()
 
-    fun addAdSource(url: String, behavior: String, format: String) {
-        val r = profileRepo.addAdSource(url, behavior, format)
+    fun addAdSource(url: String, behavior: String, format: String, label: String = "") {
+        val r = profileRepo.addAdSource(url, behavior, format, label)
         if (r.isFailure) {
             coreRepo.emitMessage(r.exceptionOrNull()?.message ?: "请输入 http(s) 规则地址")
         } else {

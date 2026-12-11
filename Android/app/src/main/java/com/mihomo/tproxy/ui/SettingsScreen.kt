@@ -46,6 +46,7 @@ import androidx.compose.material.icons.rounded.Troubleshoot
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.Update
 import androidx.compose.material.icons.rounded.Wifi
+import androidx.compose.material.icons.rounded.WifiTethering
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Icon
@@ -260,7 +261,7 @@ fun SettingsScreen(
         ExpressiveListGroup {
             ExpressiveListItem(
                 title = "广告拦截",
-                subtitle = if (s.adBlock) "内置 GEOSITE + ${s.adSources.size} 个在线规则" else "拦截常见广告与追踪域名",
+                subtitle = if (s.adBlock) "内置 GEOSITE + ${s.adSources.size} 个在线规则" else "域名级广告拦截 · 支持与 ADBlocker 模块共存",
                 leadingIcon = Icons.Rounded.Block,
                 position = ExpressiveItemPosition.FIRST,
                 trailing = {
@@ -290,6 +291,12 @@ fun SettingsScreen(
                     subtitle = "每 ${s.adUpdateHours} 小时",
                     position = ExpressiveItemPosition.MIDDLE,
                     onClick = { dialog = "adint" }
+                )
+                ExpressiveListItem(
+                    title = "深度去广告推荐 · ADBlocker",
+                    subtitle = "github.com/lihenggui/ADBlocker · 开源 Root 模块，可共存",
+                    position = ExpressiveItemPosition.MIDDLE,
+                    onClick = { runCatching { uriHandler.openUri("https://github.com/lihenggui/ADBlocker") } }
                 )
             }
             val effectiveNonWifi = WifiPolicy.effectiveNonWifiMode(s)
@@ -431,8 +438,15 @@ fun SettingsScreen(
                 onClick = { dialog = "dns" }
             )
             ExpressiveListItem(
+                title = "热点 / USB 共享",
+                subtitle = tetherLabel(s.tetherMode),
+                leadingIcon = Icons.Rounded.WifiTethering,
+                position = ExpressiveItemPosition.MIDDLE,
+                onClick = { dialog = "tether" }
+            )
+            ExpressiveListItem(
                 title = "IPv6 代理",
-                subtitle = if (s.ipv6) "已开启 · 需节点支持 IPv6" else "已关闭 · 隧道内拒绝 IPv6，不影响电话",
+                subtitle = if (s.ipv6) "已开启 · 需节点支持 IPv6" else "已关闭 · 防止谷歌商店卡顿，不影响通话",
                 position = ExpressiveItemPosition.MIDDLE,
                 trailing = {
                     ExpressiveSwitch(
@@ -787,13 +801,24 @@ fun SettingsScreen(
         "dns" -> ChoiceDialog(
             "DNS 服务器",
             listOf(
-                "cn" to "国内优化（阿里 / 腾讯 DoH）",
-                "google" to "Google DNS",
-                "cf" to "Cloudflare DNS"
+                "cn" to "国内优化（阿里 / 腾讯 DoH，海外自动防污染）",
+                "google" to "Google DNS（海外 DoH/DoT，国内直连解析）",
+                "cf" to "Cloudflare DNS（海外 DoH/DoT，国内直连解析）"
             ),
             s.dnsPreset,
             { dialog = null }
         ) { vm.applySettings(s.copy(dnsPreset = it)) }
+
+        "tether" -> ChoiceDialog(
+            "热点 / USB 共享",
+            listOf(
+                "proxy" to "共享代理（推荐：热点 / USB 设备共享代理）",
+                "bypass" to "绕过直连（热点 / USB 设备不走代理，直接联网）",
+                "off" to "关闭（不接管共享网络路由）"
+            ),
+            s.tetherMode,
+            { dialog = null }
+        ) { vm.applySettings(s.copy(tetherMode = it)) }
 
         "stack" -> ChoiceDialog(
             "TUN 协议栈",
@@ -942,4 +967,10 @@ private fun dnsLabel(d: String) = when (d) {
     "cf" -> "Cloudflare"
     "custom" -> "自定义"
     else -> "国内优化"
+}
+
+private fun tetherLabel(t: String) = when (t) {
+    "bypass" -> "绕过直连 · 共享设备直接联网"
+    "off" -> "关闭 · 不干预共享路由"
+    else -> "共享代理 · 热点与 USB 设备共享代理"
 }

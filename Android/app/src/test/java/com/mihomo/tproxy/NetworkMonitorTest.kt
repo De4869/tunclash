@@ -40,6 +40,8 @@ class NetworkMonitorTest {
         debouncer.onNetworkChanged(NetworkSnapshot("2|蜂窝网络|rmnet_data0|10.1.2.3", "蜂窝网络"))
         delay(200)
         assertEquals(2, fired.size)
+        org.junit.Assert.assertFalse(fired[0].afterDrop)
+        org.junit.Assert.assertTrue(fired[1].afterDrop)
     }
 
     @Test

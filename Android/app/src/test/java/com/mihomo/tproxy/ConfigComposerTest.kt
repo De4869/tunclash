@@ -362,20 +362,88 @@ rules:
     fun foreignDomainsUseFakeIpAndOverseasDnsDoesNotRaceDomesticDns() {
         val outGoogle = ConfigComposer.compose(clashSub, settings.copy(dnsPreset = "google"))
         val filterSection = outGoogle.substringAfter("fake-ip-filter:").substringBefore("default-nameserver:")
+        assertTrue(filterSection.contains("geosite:cn"))
+        assertTrue(filterSection.contains("geosite:private"))
+        assertTrue(filterSection.contains("connect.rom.miui.com"))
         assertFalse(filterSection.contains("geosite:geolocation-!cn"))
-        val nameserverSection = outGoogle.substringAfter("  nameserver:\n").substringBefore("  nameserver-policy:")
-        assertTrue(nameserverSection.contains("https://dns.google/dns-query"))
-        assertTrue(nameserverSection.contains("8.8.8.8"))
-        assertFalse(nameserverSection.contains("223.5.5.5"))
-        assertFalse(nameserverSection.contains("dns.alidns.com"))
-        // Domestic fallback stays in direct-nameserver and nameserver-policy
+        assertFalse(filterSection.contains("connectivitycheck.gstatic.com"))
+
+        val fallbackSection = outGoogle.substringAfter("  fallback:\n").substringBefore("  fallback-filter:")
+        assertTrue(fallbackSection.contains("https://dns.google/dns-query"))
+        assertTrue(fallbackSection.contains("tls://8.8.8.8:853"))
+        assertFalse(fallbackSection.contains("\"8.8.8.8\""))
+
+        val policySection = outGoogle.substringAfter("  nameserver-policy:\n").substringBefore("\n\n")
+        assertTrue(policySection.contains("\"geosite:cn,private\":"))
+        assertTrue(policySection.contains("\"geosite:geolocation-!cn,gfw\": [\"https://dns.google/dns-query\", \"tls://8.8.8.8:853\"]"))
         assertTrue(outGoogle.contains("direct-nameserver:\n    - 223.5.5.5"))
-        assertTrue(outGoogle.contains("\"geosite:cn,private\":"))
 
         val outCf = ConfigComposer.compose(clashSub, settings.copy(dnsPreset = "cf"))
-        val cfSection = outCf.substringAfter("  nameserver:\n").substringBefore("  nameserver-policy:")
-        assertTrue(cfSection.contains("1.1.1.1"))
-        assertFalse(cfSection.contains("223.5.5.5"))
+        val cfFallback = outCf.substringAfter("  fallback:\n").substringBefore("  fallback-filter:")
+        assertTrue(cfFallback.contains("https://cloudflare-dns.com/dns-query"))
+        assertTrue(cfFallback.contains("tls://1.1.1.1:853"))
+        assertTrue(outCf.contains("\"geosite:geolocation-!cn,gfw\": [\"https://cloudflare-dns.com/dns-query\", \"tls://1.1.1.1:853\"]"))
+    }
+
+    @Test
+    fun ipv6OffEmitsRejectRuleAcrossAllComposePaths() {
+        val providerOnly = """
+proxy-providers:
+  sub:
+    type: http
+    url: "https://example.com/sub"
+    path: ./sub.yaml
+proxy-groups:
+  - name: "PROXY"
+    type: select
+    use:
+      - sub
+rules:
+  - MATCH,PROXY
+""".trimIndent()
+        val off = settings.copy(ipv6 = false)
+        assertTrue(ConfigComposer.compose(clashSub, off).contains("IP-CIDR6,::/0,REJECT"))
+        assertTrue(ConfigComposer.compose(providerOnly, off).contains("IP-CIDR6,::/0,REJECT"))
+        assertTrue(ConfigComposer.compose(links, off).contains("IP-CIDR6,::/0,REJECT"))
+        assertTrue(ConfigComposer.defaultConfig(off).contains("IP-CIDR6,::/0,REJECT"))
+
+        val on = settings.copy(ipv6 = true)
+        assertFalse(ConfigComposer.compose(clashSub, on).contains("IP-CIDR6,::/0,REJECT"))
+        assertFalse(ConfigComposer.compose(providerOnly, on).contains("IP-CIDR6,::/0,REJECT"))
+        assertFalse(ConfigComposer.compose(links, on).contains("IP-CIDR6,::/0,REJECT"))
+    }
+
+    @Test
+    fun serviceGeoIpRulesUseNoResolveAfterGeositeAndHttpsHealthCheck() {
+        val out = ConfigComposer.compose(links, settings)
+        assertTrue(out.contains("url: https://www.gstatic.com/generate_204"))
+        assertFalse(out.contains("url: http://www.gstatic.com/generate_204"))
+        assertTrue(out.contains("GEOIP,openai,${ConfigComposer.AI},no-resolve"))
+        assertTrue(out.contains("GEOIP,netflix,${ConfigComposer.STREAM},no-resolve"))
+        assertTrue(out.contains("GEOIP,disney,${ConfigComposer.STREAM},no-resolve"))
+        assertTrue(out.contains("GEOIP,telegram,${ConfigComposer.TELEGRAM},no-resolve"))
+        assertTrue(out.indexOf("GEOSITE,cn,DIRECT") < out.indexOf("GEOIP,openai,${ConfigComposer.AI},no-resolve"))
+        assertTrue(out.indexOf("GEOIP,telegram,${ConfigComposer.TELEGRAM},no-resolve") < out.indexOf("GEOIP,CN,DIRECT"))
+    }
+
+    @Test
+    fun perAppWhitelistIncludesTetherDnsUidOnlyInProxyMode() {
+        val base = settings.copy(
+            perAppEnabled = true,
+            perAppWhitelist = true,
+            perAppUids = setOf(10086)
+        )
+        val proxyOut = ConfigComposer.compose(clashSub, base.copy(tetherMode = "proxy"))
+        assertTrue(proxyOut.contains("include-uid:"))
+        assertTrue(proxyOut.contains("    - 1052"))
+        assertTrue(proxyOut.contains("    - 10086"))
+
+        val bypassOut = ConfigComposer.compose(clashSub, base.copy(tetherMode = "bypass"))
+        assertFalse(bypassOut.contains("    - 1052"))
+        assertTrue(bypassOut.contains("    - 10086"))
+
+        val offOut = ConfigComposer.compose(clashSub, base.copy(tetherMode = "off"))
+        assertFalse(offOut.contains("    - 1052"))
     }
 
     private fun dump(name: String, content: String) {

@@ -100,12 +100,14 @@ class MihomoApiTest {
         assertTrue(api.closeConnection("conn-42"))
         assertTrue(api.closeAllConnections())
         assertTrue(api.flushDnsCache())
+        assertTrue(api.flushFakeIpCache())
         assertEquals(25165824L, api.memoryInUseBytes())
         assertEquals(
             listOf(
                 "DELETE /connections/conn-42|Bearer unit-secret",
                 "DELETE /connections|Bearer unit-secret",
                 "POST /cache/dns/flush|Bearer unit-secret",
+                "POST /cache/fakeip/flush|Bearer unit-secret",
                 "GET /memory|Bearer unit-secret"
             ),
             requests.toList()
@@ -139,5 +141,46 @@ class MihomoApiTest {
         assertFalse(result.flushedDns)
         assertEquals(0, result.probedGroups)
         assertFalse(requests.any { it.startsWith("DELETE /connections") })
+    }
+
+    @Test
+    fun networkRecoveryRunsWhenSameInterfaceIpChangesOrAfterDrop() = runBlocking {
+        currentInterfaceName = "wlan0"
+        val ipChanged = NetworkRecovery.recover(
+            api = api,
+            transportLabel = "Wi-Fi",
+            interfaceName = "wlan0",
+            probeTimeoutMs = 1000,
+            lastHandledToken = "wlan0|192.168.1.2",
+            uplinkToken = "wlan0|10.0.0.8"
+        )
+        assertFalse(ipChanged.alreadyHandled)
+        assertTrue(ipChanged.closedConnections)
+        assertTrue(ipChanged.flushedDns)
+
+        requests.clear()
+        val sameToken = NetworkRecovery.recover(
+            api = api,
+            transportLabel = "Wi-Fi",
+            interfaceName = "wlan0",
+            probeTimeoutMs = 1000,
+            lastHandledToken = "wlan0|10.0.0.8",
+            uplinkToken = "wlan0|10.0.0.8"
+        )
+        assertTrue(sameToken.alreadyHandled)
+        assertFalse(requests.any { it.startsWith("DELETE /connections") })
+
+        requests.clear()
+        val afterDrop = NetworkRecovery.recover(
+            api = api,
+            transportLabel = "Wi-Fi",
+            interfaceName = "wlan0",
+            probeTimeoutMs = 1000,
+            forceSameInterface = true,
+            lastHandledToken = "wlan0|10.0.0.8",
+            uplinkToken = "wlan0|10.0.0.8"
+        )
+        assertFalse(afterDrop.alreadyHandled)
+        assertTrue(afterDrop.closedConnections)
     }
 }

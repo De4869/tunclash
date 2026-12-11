@@ -132,6 +132,9 @@ class MihomoApi(var secret: String = "mihomo-tproxy", var port: Int = 9090) {
     /** Flushes mihomo's DNS cache (keeps fake-ip mappings intact so active sockets don't lose domains). */
     fun flushDnsCache(): Boolean = request("POST", "/cache/dns/flush", null, 4000)
 
+    /** Flushes mihomo's Fake-IP mapping table after DNS/Fake-IP policy changes. */
+    fun flushFakeIpCache(): Boolean = request("POST", "/cache/fakeip/flush", null, 4000)
+
     fun setFindProcessMode(mode: String): Boolean =
         request("PATCH", "/configs", JSONObject().put("find-process-mode", mode).toString(), 4000)
 
@@ -217,7 +220,7 @@ class MihomoApi(var secret: String = "mihomo-tproxy", var port: Int = 9090) {
     private fun enc(s: String) = java.net.URLEncoder.encode(s, "UTF-8").replace("+", "%20")
 
     companion object {
-        /** 204 endpoint used for latency/health probes (also the group test default in mihomo). */
-        const val DELAY_TEST_URL = "http://www.gstatic.com/generate_204"
+        /** 204 endpoint used for latency/health probes (HTTPS avoids carrier/portal hijacking). */
+        const val DELAY_TEST_URL = "https://www.gstatic.com/generate_204"
     }
 }

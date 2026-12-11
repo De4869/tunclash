@@ -85,16 +85,38 @@ object ConfigComposer {
 
     // ---------------------------------------------------------------- header
 
-    private fun dnsServers(s: ProxySettings): List<String> = when (s.dnsPreset) {
-        "google" -> listOf("https://dns.google/dns-query", "8.8.8.8")
-        "cf" -> listOf("https://cloudflare-dns.com/dns-query", "1.1.1.1")
+    /** Android dnsmasq / tethering DNS daemon UID (`AID_DNS_TETHER`). */
+    private const val TETHER_DNS_UID = 1052
+
+    private val DOMESTIC_DNS = listOf(
+        "https://dns.alidns.com/dns-query",
+        "https://doh.pub/dns-query",
+        "223.5.5.5"
+    )
+
+    private val DOMESTIC_FAST_DNS = listOf(
+        "https://dns.alidns.com/dns-query",
+        "223.5.5.5",
+        "119.29.29.29"
+    )
+
+    private fun primaryDns(s: ProxySettings): List<String> = when (s.dnsPreset) {
+        "google", "cf" -> DOMESTIC_FAST_DNS
         "custom" -> s.customDns.split(",", "\n").map { it.trim() }.filter { it.isNotBlank() }
-            .ifEmpty { listOf("https://dns.alidns.com/dns-query", "223.5.5.5") }
-        else -> listOf("https://dns.alidns.com/dns-query", "https://doh.pub/dns-query", "223.5.5.5")
+            .ifEmpty { DOMESTIC_DNS }
+        else -> DOMESTIC_DNS
     }.distinct()
 
+    private fun fallbackDns(s: ProxySettings): List<String> = when (s.dnsPreset) {
+        "google" -> listOf("https://dns.google/dns-query", "tls://8.8.8.8:853")
+        "cf" -> listOf("https://cloudflare-dns.com/dns-query", "tls://1.1.1.1:853")
+        "custom" -> emptyList()
+        else -> listOf("https://dns.google/dns-query", "https://cloudflare-dns.com/dns-query")
+    }
+
     private fun header(s: ProxySettings): String {
-        val dns = dnsServers(s)
+        val primary = primaryDns(s)
+        val fallback = fallbackDns(s)
         val b = StringBuilder()
         // Marker read by module/gen.sh: the WebUI must not silently drop App rules.
         b.append("# managed-by: tunclash-app\n")
@@ -141,8 +163,15 @@ object ConfigComposer {
         b.append("  dns-hijack:\n    - any:53\n")
         if (s.perAppEnabled && s.perAppUids.isNotEmpty()) {
             val key = if (s.perAppWhitelist) "include-uid" else "exclude-uid"
+            // In whitelist + tether proxy mode, hotspot clients rely on Android's
+            // dnsmasq (UID 1052) so its DNS queries must also enter TUN dns-hijack.
+            val uids = if (s.perAppWhitelist && s.tetherMode == "proxy") {
+                s.perAppUids + TETHER_DNS_UID
+            } else {
+                s.perAppUids
+            }
             b.append("  ").append(key).append(":\n")
-            s.perAppUids.sorted().forEach { b.append("    - ").append(it).append("\n") }
+            uids.sorted().forEach { b.append("    - ").append(it).append("\n") }
         }
         b.append("  mtu: ").append(s.mtu).append("\n")
         b.append("dns:\n")
@@ -154,19 +183,42 @@ object ConfigComposer {
         b.append("  respect-rules: true\n")
         b.append("  fake-ip-filter:\n")
         listOf(
-            "*.lan", "*.local", "*.localdomain", "localhost.ptlogin2.qq.com",
-            "+.msftconnecttest.com", "+.msftncsi.com", "time.*.com", "ntp.*.com",
+            "geosite:private", "geosite:cn",
+            "*.lan", "*.local", "*.localdomain",
+            "localhost.ptlogin2.qq.com", "localhost.sec.qq.com",
+            "+.msftconnecttest.com", "+.msftncsi.com",
+            "connect.rom.miui.com", "captive.apple.com",
+            "wifi.vivo.com.cn", "connectivitycheck.platform.hicloud.com",
+            "+.heytapdl.com", "+.heytapmobile.com",
+            "time.*.com", "time.*.gov", "time.*.edu.cn", "time.*.apple.com",
+            "ntp.*.com", "+.pool.ntp.org",
             "+.srv.nintendo.net", "+.stun.playstation.net", "xbox.*.microsoft.com",
-            "+.battlenet.com.cn", "+.wotgame.cn", "+.stun.*"
+            "+.battlenet.com.cn", "+.wotgame.cn",
+            "+.stun.*", "+.stun.*.*", "+.stun.*.*.*"
         ).forEach { b.append("    - ").append(Yaml.quote(it)).append("\n") }
         b.append("  default-nameserver:\n    - 223.5.5.5\n    - 119.29.29.29\n")
-        b.append("  proxy-server-nameserver:\n    - 223.5.5.5\n    - 119.29.29.29\n")
+        b.append("  proxy-server-nameserver:\n    - 223.5.5.5\n    - 119.29.29.29\n    - \"https://dns.alidns.com/dns-query\"\n")
         b.append("  direct-nameserver:\n    - 223.5.5.5\n    - 119.29.29.29\n    - \"https://dns.alidns.com/dns-query\"\n")
         b.append("  direct-nameserver-follow-policy: false\n")
         b.append("  nameserver:\n")
-        dns.forEach { b.append("    - ").append(Yaml.quote(it)).append("\n") }
+        primary.forEach { b.append("    - ").append(Yaml.quote(it)).append("\n") }
+        if (fallback.isNotEmpty()) {
+            b.append("  fallback:\n")
+            fallback.forEach { b.append("    - ").append(Yaml.quote(it)).append("\n") }
+            b.append("  fallback-filter:\n")
+            b.append("    geoip: true\n")
+            b.append("    geoip-code: CN\n")
+            b.append("    ipcidr:\n")
+            b.append("      - 240.0.0.0/4\n")
+            b.append("      - 0.0.0.0/32\n")
+            b.append("      - 127.0.0.1/32\n")
+        }
         b.append("  nameserver-policy:\n")
         b.append("    \"geosite:cn,private\": [\"https://dns.alidns.com/dns-query\", \"223.5.5.5\", \"119.29.29.29\"]\n")
+        if (fallback.isNotEmpty()) {
+            val quotedFallback = fallback.joinToString(", ") { Yaml.quote(it) }
+            b.append("    \"geosite:geolocation-!cn,gfw\": [").append(quotedFallback).append("]\n")
+        }
         return b.toString()
     }
 
@@ -271,8 +323,9 @@ object ConfigComposer {
                 rules += "DOMAIN-SUFFIX,ggpht.com," + target + ""
                 // Business groups use the bundled geosite data, so no remote
                 // rule-provider is required and Play CDN rules stay above them.
+                // Keep all domain/geosite rules above GEOIP rules and mark service
+                // GEOIP rules no-resolve so domain connections never trigger extra DNS.
                 rules += "GEOSITE,openai," + AI
-                rules += "GEOIP,openai," + AI
                 rules += "GEOSITE,anthropic," + AI
                 rules += "DOMAIN-SUFFIX,claude.ai," + AI
                 rules += "DOMAIN-SUFFIX,gemini.google.com," + AI
@@ -280,15 +333,12 @@ object ConfigComposer {
                 rules += "DOMAIN-SUFFIX,aistudio.google.com," + AI
                 rules += "DOMAIN-SUFFIX,generativelanguage.googleapis.com," + AI
                 rules += "GEOSITE,netflix," + STREAM
-                rules += "GEOIP,netflix," + STREAM
                 rules += "GEOSITE,disney," + STREAM
-                rules += "GEOIP,disney," + STREAM
                 rules += "GEOSITE,youtube," + STREAM
                 rules += "GEOSITE,spotify," + STREAM
                 rules += "DOMAIN-SUFFIX,primevideo.com," + STREAM
                 rules += "DOMAIN-SUFFIX,amazonvideo.com," + STREAM
                 rules += "GEOSITE,telegram," + TELEGRAM
-                rules += "GEOIP,telegram," + TELEGRAM
                 rules += "GEOSITE,steam," + GAME
                 rules += "GEOSITE,epicgames," + GAME
                 rules += "GEOSITE,apple," + APPLE
@@ -296,6 +346,10 @@ object ConfigComposer {
                 rules += "GEOSITE,geolocation-!cn," + target
                 rules += "DOMAIN-SUFFIX,cn,DIRECT"
                 rules += "GEOSITE,cn,DIRECT"
+                rules += "GEOIP,openai," + AI + ",no-resolve"
+                rules += "GEOIP,netflix," + STREAM + ",no-resolve"
+                rules += "GEOIP,disney," + STREAM + ",no-resolve"
+                rules += "GEOIP,telegram," + TELEGRAM + ",no-resolve"
                 rules += "GEOIP,CN,DIRECT"
                 rules += customRules(s.customRulesBottom, target, knownGroups)
                 rules += "MATCH," + target
@@ -410,23 +464,23 @@ object ConfigComposer {
         list(listOf(AUTO, FALLBACK, BALANCE) + regions.keys.toList() + names)
         // url-test
         b.append("  - name: ").append(q(AUTO)).append("\n    type: url-test\n")
-        b.append("    url: http://www.gstatic.com/generate_204\n    interval: 120\n    timeout: 2000\n    max-failed-times: 3\n    tolerance: 50\n")
+        b.append("    url: https://www.gstatic.com/generate_204\n    interval: 120\n    timeout: 2000\n    max-failed-times: 3\n    tolerance: 50\n")
         b.append("    lazy: false\n    proxies:\n")
         list(names)
         // fallback
         b.append("  - name: ").append(q(FALLBACK)).append("\n    type: fallback\n")
-        b.append("    url: http://www.gstatic.com/generate_204\n    interval: 120\n    timeout: 2000\n    max-failed-times: 3\n    lazy: false\n")
+        b.append("    url: https://www.gstatic.com/generate_204\n    interval: 120\n    timeout: 2000\n    max-failed-times: 3\n    lazy: false\n")
         b.append("    proxies:\n")
         list(names)
         // load balance
         b.append("  - name: ").append(q(BALANCE)).append("\n    type: load-balance\n")
-        b.append("    url: http://www.gstatic.com/generate_204\n    interval: 120\n    timeout: 2000\n    max-failed-times: 3\n    strategy: consistent-hashing\n")
+        b.append("    url: https://www.gstatic.com/generate_204\n    interval: 120\n    timeout: 2000\n    max-failed-times: 3\n    strategy: consistent-hashing\n")
         b.append("    proxies:\n")
         list(names)
         // region groups
         regions.forEach { (label, members) ->
             b.append("  - name: ").append(q(label)).append("\n    type: url-test\n")
-            b.append("    url: http://www.gstatic.com/generate_204\n    interval: 120\n    timeout: 2000\n    max-failed-times: 3\n    tolerance: 50\n")
+            b.append("    url: https://www.gstatic.com/generate_204\n    interval: 120\n    timeout: 2000\n    max-failed-times: 3\n    tolerance: 50\n")
             b.append("    lazy: false\n    proxies:\n")
             list(members)
         }
@@ -500,7 +554,9 @@ object ConfigComposer {
         b.append(header(s)).append("\n")
         if (nodes.isEmpty()) {
             b.append("proxies: []\nproxy-groups: []\n")
-            b.append("rules:\n  - MATCH,DIRECT\n")
+            b.append("rules:\n")
+            if (!s.ipv6) b.append("  - IP-CIDR6,::/0,REJECT\n")
+            b.append("  - MATCH,DIRECT\n")
             return b.toString()
         }
         b.append("proxies:\n")
@@ -523,11 +579,13 @@ object ConfigComposer {
         if (isLinks) return buildConfig(dedupe(nodes), s)
         if (!Yaml.hasProxies(text) && nodes.isEmpty()) {
             // Provider-only configs still need the same managed rule pipeline. Keeping
-            // the original nodes/providers does not make custom or ad rules optional.
+            // the original nodes/providers does not make custom, IPv6, or ad rules optional.
             var stripped = withProviders(Yaml.stripManaged(text).trim(), s)
             val target = mainTarget(stripped)
             val knownGroups = groupNamesIn(stripped)
-            val top = customRules(s.customRulesTop, target, knownGroups) + adProviderRules(s) + adRules(s)
+            val playCdn = if (target != null) playCdnRules(target) else emptyList()
+            val ipv6Reject = if (!s.ipv6) listOf("IP-CIDR6,::/0,REJECT") else emptyList()
+            val top = customRules(s.customRulesTop, target, knownGroups) + playCdn + adProviderRules(s) + adRules(s) + ipv6Reject
             if (top.isNotEmpty()) stripped = Yaml.insertRules(stripped, top)
             val bottom = customRules(s.customRulesBottom, target, knownGroups)
             if (bottom.isNotEmpty()) stripped = Yaml.appendRules(stripped, bottom)
@@ -544,6 +602,7 @@ object ConfigComposer {
         val target = mainTarget(stripped)
         val knownGroups = groupNamesIn(stripped) + nodes.map { it.name }
         val playCdn = if (target != null) playCdnRules(target) else emptyList()
+        val ipv6Reject = if (!s.ipv6) listOf("IP-CIDR6,::/0,REJECT") else emptyList()
         if (target != null) {
             smart += "DOMAIN-SUFFIX,clientservices.googleapis.com," + target
             smart += "DOMAIN-SUFFIX,services.googleapis.cn," + target
@@ -554,7 +613,7 @@ object ConfigComposer {
                 smart += "GEOSITE,cn,DIRECT"
             }
         }
-        val extraRules = customRules(s.customRulesTop, target, knownGroups) + playCdn + adProviderRules(s) + adRules(s) + smart
+        val extraRules = customRules(s.customRulesTop, target, knownGroups) + playCdn + adProviderRules(s) + adRules(s) + ipv6Reject + smart
         if (extraRules.isNotEmpty()) stripped = Yaml.insertRules(stripped, extraRules)
         val bottom = customRules(s.customRulesBottom, target, knownGroups)
         if (bottom.isNotEmpty()) stripped = Yaml.appendRules(stripped, bottom)

@@ -229,11 +229,11 @@ class ProfileRepository(
         settingsRepo.removeProfile(id)
     }
 
-    fun addAdSource(url: String, behavior: String, format: String): Result<ProxySettings> {
+    fun addAdSource(url: String, behavior: String, format: String, label: String = ""): Result<ProxySettings> {
         val u = url.trim()
         if (!u.startsWith("http")) return Result.failure(IllegalArgumentException("请输入 http(s) 规则地址"))
         val s = settingsRepo.settings.value
-        val name = "规则 " + (s.adSources.size + 1)
+        val name = label.trim().ifBlank { "规则 " + (s.adSources.size + 1) }
         val next = s.copy(adSources = s.adSources + RuleSource(name, u, behavior, format))
         settingsRepo.updateSettings(next)
         return Result.success(next)

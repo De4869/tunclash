@@ -142,7 +142,12 @@ class CoreManager(private val ctx: Context) {
         val expectedSha = sha256Hex(ctl)
         val remoteSha = RootShell.exec("sha256sum '$CTL' 2>/dev/null | cut -d' ' -f1", 8).out.trim()
         if (remoteSha.equals(expectedSha, ignoreCase = true)) return true
-        pushBytes(CTL, ctl, 0b111101101)
+        val ok = pushBytes(CTL, ctl, 0b111101101)
+        if (ok && status()) {
+            // Restart root-side netwatch so upgrades immediately pick up new handoff & tether logic.
+            RootShell.exec("sh $CTL restart_netwatch", 12)
+        }
+        ok
     }.getOrDefault(false)
 
     private fun sha256Hex(bytes: ByteArray): String {
@@ -398,6 +403,50 @@ class CoreManager(private val ctx: Context) {
 
     /** Re-applies the TUN-scoped IPv6 ip6tables rule after a live config hot reload. */
     fun syncIpv6(): Boolean = RootShell.exec("sh $CTL sync_ipv6", 12).ok
+
+    /**
+     * Persists hotspot/USB tethering policy (`proxy` | `bypass` | `off`) to `$DIR/tether_mode`
+     * and optionally applies it immediately via `ctl.sh sync_tether`.
+     */
+    fun syncTetherMode(mode: String, applyNow: Boolean = true): Boolean {
+        val safe = when (mode) {
+            "bypass", "off" -> mode
+            else -> "proxy"
+        }
+        val wrote = pushBytes("$DIR/tether_mode", "$safe\n".toByteArray(), 0b110100100)
+        if (!wrote) return false
+        if (applyNow && status()) {
+            return RootShell.exec("sh $CTL sync_tether", 12).ok
+        }
+        return true
+    }
+
+    /**
+     * Creates a temporary reload YAML inside mihomo's home directory (`$DIR/data`)
+     * with `interface-name` pinned to [iface] so `PUT /configs` passes mihomo's
+     * safe-path check and never resets `interface-name` to empty during live reloads.
+     */
+    fun prepareReloadConfig(iface: String): String {
+        val safe = iface.takeIf { it.matches(Regex("[A-Za-z0-9_.-]{1,32}")) } ?: return CONFIG
+        val target = "$DIR/data/.reload.yaml"
+        val cmd = "mkdir -p $DIR/data && { printf 'interface-name: \"%s\"\\n' '$safe'; " +
+            "grep -v '^interface-name:' '$CONFIG'; } > '$target' && chmod 644 '$target' && echo ok"
+        return if (RootShell.exec(cmd, 8).out.contains("ok")) target else CONFIG
+    }
+
+    fun cleanupReloadConfig() {
+        RootShell.exec("rm -f $DIR/data/.reload.yaml $DIR/run/reload.yaml", 6)
+    }
+
+    /** Shared `<iface>|<ipv4>` uplink token coordinated between the App and `ctl.sh netwatch`. */
+    fun readLastUplink(): String =
+        RootShell.exec("cat $DIR/run/last_uplink 2>/dev/null", 6).out.trim()
+
+    fun writeLastUplink(token: String) {
+        val safe = token.trim()
+        if (safe.isBlank() || !safe.matches(Regex("[A-Za-z0-9_.:|-]{1,96}"))) return
+        RootShell.exec("mkdir -p $DIR/run && printf '%s' '$safe' > $DIR/run/last_uplink", 6)
+    }
 
     /**
      * Restores direct networking when no core is running but policy routing/TUN state

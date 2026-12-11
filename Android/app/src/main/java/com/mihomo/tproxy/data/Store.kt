@@ -41,6 +41,7 @@ class Store(ctx: Context) {
                     dnsPreset = j.optString("dnsPreset", "cn"),
                     customDns = j.optString("customDns", ""),
                     ipv6 = j.optBoolean("ipv6", false),
+                    tetherMode = j.optString("tetherMode", "proxy").takeIf { it in setOf("proxy", "bypass", "off") } ?: "proxy",
                     tunStack = j.optString("tunStack", "mixed"),
                     mtu = j.optInt("mtu", 9000),
                     logLevel = j.optString("logLevel", "info"),
@@ -82,6 +83,7 @@ class Store(ctx: Context) {
                 j.put("dnsPreset", normalized.dnsPreset)
                 j.put("customDns", normalized.customDns)
                 j.put("ipv6", normalized.ipv6)
+                j.put("tetherMode", normalized.tetherMode)
                 j.put("tunStack", normalized.tunStack)
                 j.put("mtu", normalized.mtu)
                 j.put("logLevel", normalized.logLevel)
