@@ -357,30 +357,96 @@ raw_http() {
   fi
 }
 
-default_uplink_iface() {
-  # Android 12+ Netd default network is pref 31000; Android 8-11 uses pref 22000.
-  iface=$(ip rule show 2>/dev/null | sed -n 's/^31000:.*lookup \([^ ]*\).*/\1/p' | head -n 1)
-  if [ -z "$iface" ]; then
-    iface=$(ip rule show 2>/dev/null | sed -n 's/^22000:.*lookup \([^ ]*\).*/\1/p' | head -n 1)
-  fi
-  if [ -z "$iface" ]; then
-    iface=$(ip rule show 2>/dev/null | grep -v ' iif ' | sed -n 's/.*lookup \(\(wlan\|rmnet\|ccmni\|eth\|wwan\|pdp\)[^ ]*\).*/\1/p' | tail -n 1)
-  fi
-  case "$iface" in
-    ""|local|main|default|local_network|mihomo0|tun*|dummy*|*_local|rndis*|ncm*|swlan*|ap*|softap*|bt-pan) echo "" ;;
-    *) echo "$iface" ;;
+is_valid_uplink_name() {
+  case "$1" in
+    ""|local|main|default|local_network|mihomo0|lo|tun*|utun*|dummy*|abd_*|*_local|rndis*|ncm*|swlan*|ap[0-9]*|ap_*|softap*|bt-pan) return 1 ;;
   esac
+  # Reject pure numeric routing table IDs (e.g. 1024, 1032) and malformed tokens.
+  case "$1" in
+    *[!0-9]*) ;;
+    *) return 1 ;;
+  esac
+  case "$1" in
+    *[!A-Za-z0-9_.-]*) return 1 ;;
+  esac
+  [ -d "/sys/class/net/$1" ] || return 1
+  return 0
 }
 
-iface_ipv4() {
+iface_addr_token() {
   [ -n "$1" ] || return 0
-  ip -4 addr show dev "$1" scope global 2>/dev/null | sed -n 's/.*inet \([^/ ]*\).*/\1/p' | head -n 1
+  ip4=$(ip -4 addr show dev "$1" scope global 2>/dev/null | sed -n 's/.*inet \([^/ ]*\).*/\1/p' | head -n 1)
+  if [ -n "$ip4" ]; then
+    echo "$ip4"
+    return 0
+  fi
+  # IPv6-only uplink fallback: prefer non-temporary global address to avoid RFC 4941 churn.
+  ip6=$(ip -6 addr show dev "$1" scope global 2>/dev/null | grep -v 'temporary' | grep -v 'deprecated' | sed -n 's/.*inet6 \([^/ ]*\).*/\1/p' | head -n 1)
+  if [ -z "$ip6" ]; then
+    ip6=$(ip -6 addr show dev "$1" scope global 2>/dev/null | grep -v 'deprecated' | sed -n 's/.*inet6 \([^/ ]*\).*/\1/p' | head -n 1)
+  fi
+  echo "$ip6"
+}
+
+resolve_table_uplink() {
+  tbl="$1"
+  [ -n "$tbl" ] || return 1
+  case "$tbl" in
+    local|main|default|local_network|2022|233|234) return 1 ;;
+  esac
+  # Resolve the real outgoing device from the table's active default route.
+  # Handles named tables (wlan0, rmnet_data7), numeric Netd table IDs (1024, 1032),
+  # and point-to-point "default dev rmnet_data0" routes without a gateway.
+  dev=$(ip -4 route show table "$tbl" 2>/dev/null | sed -n '/^default /s/.* dev \([^ ]*\).*/\1/p' | head -n 1)
+  if [ -z "$dev" ]; then
+    dev=$(ip -6 route show table "$tbl" 2>/dev/null | sed -n '/^default /s/.* dev \([^ ]*\).*/\1/p' | head -n 1)
+  fi
+  [ -n "$dev" ] || return 1
+  is_valid_uplink_name "$dev" || return 1
+  [ -n "$(iface_addr_token "$dev")" ] || return 1
+  echo "$dev"
+  return 0
+}
+
+default_uplink_iface() {
+  # Android 12+ Netd default network is pref 31000; Android 8-11 uses pref 22000.
+  # Prefer IPv4 rules in kernel order, then IPv6 rules for IPv6-only cellular links.
+  for pref in 31000 22000; do
+    for tbl in $(ip rule show 2>/dev/null | sed -n "s/^${pref}:.*lookup \([^ ]*\).*/\1/p"); do
+      if dev="$(resolve_table_uplink "$tbl")"; then
+        echo "$dev"
+        return 0
+      fi
+    done
+    for tbl in $(ip -6 rule show 2>/dev/null | sed -n "s/^${pref}:.*lookup \([^ ]*\).*/\1/p"); do
+      if dev="$(resolve_table_uplink "$tbl")"; then
+        echo "$dev"
+        return 0
+      fi
+    done
+  done
+  # Fallback for non-Netd layouts: inspect main default route, then non-iif named tables.
+  dev=$(ip -4 route show table main 2>/dev/null | sed -n '/^default /s/.* dev \([^ ]*\).*/\1/p' | head -n 1)
+  if [ -z "$dev" ]; then
+    dev=$(ip -6 route show table main 2>/dev/null | sed -n '/^default /s/.* dev \([^ ]*\).*/\1/p' | head -n 1)
+  fi
+  if is_valid_uplink_name "$dev" && [ -n "$(iface_addr_token "$dev")" ]; then
+    echo "$dev"
+    return 0
+  fi
+  for tbl in $(ip rule show 2>/dev/null | grep -v ' iif ' | sed -n 's/.*lookup \(\(wlan\|rmnet\|ccmni\|eth\|wwan\|pdp\)[^ ]*\).*/\1/p'); do
+    if dev="$(resolve_table_uplink "$tbl")"; then
+      echo "$dev"
+      return 0
+    fi
+  done
+  echo ""
 }
 
 iface_label() {
   case "$1" in
     wlan*|wifi*) echo "Wi-Fi" ;;
-    rmnet*|ccmni*|wwan*|pdp*) echo "蜂窝网络" ;;
+    rmnet*|ccmni*|wwan*|pdp*|v4-rmnet*|v4-ccmni*|v4-wwan*|v4-pdp*) echo "蜂窝网络" ;;
     eth*|usb*|rndis*) echo "以太网" ;;
     *) echo "新网络" ;;
   esac
@@ -411,7 +477,7 @@ notify_handoff() {
 # never resets interface-name to empty and triggers auto-detect-interface failures.
 soft_reload_with_uplink() {
   up_if="$1"
-  if [ -n "$up_if" ]; then
+  if is_valid_uplink_name "$up_if"; then
     mkdir -p "$DIR/data" 2>/dev/null
     {
       printf 'interface-name: "%s"\n' "$up_if"
@@ -427,6 +493,39 @@ soft_reload_with_uplink() {
   raw_http PUT "/configs?force=false" "{\"path\":\"$CFG\"}" >/dev/null
 }
 
+rebind_uplink() {
+  cur_if="$1"
+  cur_ip="$2"
+  live_cfg="$3"
+  reason="$4"
+  is_valid_uplink_name "$cur_if" || return 1
+  [ -n "$cur_ip" ] || return 1
+  live_mode="$(printf '%s' "$live_cfg" | sed -n 's/.*"mode":"\([^"]*\)".*/\1/p')"
+  # Reset persistent QUIC/UDP outbound pools (Hysteria2/TUIC/AnyTLS/WireGuard) via a
+  # light force=false reload (~10ms, keeps TUN & routes intact) with interface-name pinned.
+  if [ "$live_mode" != "direct" ] && grep -qiE 'type:[[:space:]]*(hysteria2?|tuic|anytls|wireguard)' "$CFG" 2>/dev/null; then
+    soft_reload_with_uplink "$cur_if"
+  fi
+  case "$live_mode" in
+    rule|global|direct)
+      raw_http PATCH /configs "{\"interface-name\":\"$cur_if\",\"mode\":\"$live_mode\"}" >/dev/null
+      ;;
+    *)
+      raw_http PATCH /configs "{\"interface-name\":\"$cur_if\"}" >/dev/null
+      ;;
+  esac
+  raw_http DELETE /connections "" >/dev/null
+  raw_http POST /cache/dns/flush "" >/dev/null
+  printf '%s' "${cur_if}|${cur_ip}" > "$LAST_UPLINK_FILE" 2>/dev/null
+  if [ "$reason" = "self-heal" ]; then
+    echo "level=info msg=\"[netwatch] self-healed outbound interface => $cur_if ($cur_ip), flushed stale connections & DNS\"" >> "$LOGF"
+  else
+    echo "level=info msg=\"[netwatch] rebound outbound interface => $cur_if ($cur_ip), flushed stale connections & DNS\"" >> "$LOGF"
+    notify_handoff "$cur_if"
+  fi
+  return 0
+}
+
 stop_netwatch() {
   if [ -f "$WATCH_PIDF" ]; then
     WP=$(cat "$WATCH_PIDF" 2>/dev/null)
@@ -438,13 +537,15 @@ stop_netwatch() {
 netwatch_loop() {
   sleep 2
   prev_if="$(default_uplink_iface)"
-  prev_ip="$(iface_ipv4 "$prev_if")"
-  if [ -n "$prev_if" ] && [ ! -f "$LAST_UPLINK_FILE" ]; then
+  prev_ip="$(iface_addr_token "$prev_if")"
+  if [ -n "$prev_if" ] && [ -n "$prev_ip" ] && [ ! -f "$LAST_UPLINK_FILE" ]; then
     printf '%s' "${prev_if}|${prev_ip}" > "$LAST_UPLINK_FILE" 2>/dev/null
   fi
   prev_tether="$(tether_mode)|$(tether_ifaces | tr '\n' ',')"
   sync_tether
   tick=0
+  offline_ticks=0
+  link_dropped=0
   while is_running; do
     sleep 1
     # Keep core.log bounded: it is appended by mihomo for every connection, so a long
@@ -466,42 +567,70 @@ netwatch_loop() {
       sync_tether
     fi
     cur_if="$(default_uplink_iface)"
-    cur_ip="$(iface_ipv4 "$cur_if")"
-    if [ -n "$cur_if" ] && { [ "$cur_if" != "$prev_if" ] || [ "$cur_ip" != "$prev_ip" ]; }; then
+    cur_ip="$(iface_addr_token "$cur_if")"
+    if [ -z "$cur_if" ] || [ -z "$cur_ip" ]; then
+      offline_ticks=$((offline_ticks+1))
+      if [ "$offline_ticks" -ge 3 ]; then
+        link_dropped=1
+      fi
+      # Never bind an empty or torn-down interface; clear any bogus live binding (e.g. "1024").
+      if [ $((tick % 5)) -eq 0 ]; then
+        live_cfg="$(raw_http GET /configs "")"
+        if printf '%s' "$live_cfg" | grep -q '"interface-name":'; then
+          live_if="$(printf '%s' "$live_cfg" | sed -n 's/.*"interface-name":"\([^"]*\)".*/\1/p')"
+          if [ -n "$live_if" ] && ! is_valid_uplink_name "$live_if"; then
+            raw_http PATCH /configs '{"interface-name":""}' >/dev/null
+            echo "level=warning msg=\"[netwatch] cleared invalid outbound interface ($live_if)\"" >> "$LOGF"
+          fi
+        fi
+      fi
+      continue
+    fi
+    offline_ticks=0
+    if [ "$cur_if" != "$prev_if" ] || [ "$cur_ip" != "$prev_ip" ] || [ "$link_dropped" -eq 1 ]; then
       # Brief settle window so Android finishes assigning IP and the foreground app
       # (if awake) gets first crack at rebinding + group probing.
       sleep 1
       cur_if="$(default_uplink_iface)"
-      cur_ip="$(iface_ipv4 "$cur_if")"
+      cur_ip="$(iface_addr_token "$cur_if")"
+      if [ -z "$cur_if" ] || [ -z "$cur_ip" ]; then
+        continue
+      fi
+      was_dropped="$link_dropped"
+      link_dropped=0
       prev_if="$cur_if"
       prev_ip="$cur_ip"
-      [ -n "$cur_if" ] || continue
       cur_tok="${cur_if}|${cur_ip}"
       handled_tok="$(cat "$LAST_UPLINK_FILE" 2>/dev/null)"
       live_cfg="$(raw_http GET /configs "")"
-      # Skip duplicate close only if both the interface AND IPv4 token were already handled.
-      if [ "$handled_tok" = "$cur_tok" ] && printf '%s' "$live_cfg" | grep -q "\"interface-name\":\"$cur_if\""; then
-        continue
+      live_if="$(printf '%s' "$live_cfg" | sed -n 's/.*"interface-name":"\([^"]*\)".*/\1/p')"
+      # Skip duplicate close only if the App already handled this exact uplink (and recently after a drop).
+      if [ "$handled_tok" = "$cur_tok" ] && [ "$live_if" = "$cur_if" ]; then
+        if [ "$was_dropped" -eq 0 ]; then
+          continue
+        fi
+        now_ts=$(date +%s 2>/dev/null)
+        file_ts=$(stat -c %Y "$LAST_UPLINK_FILE" 2>/dev/null)
+        case "$now_ts:$file_ts" in
+          *[!0-9:]*) ;;
+          *)
+            if [ -n "$now_ts" ] && [ -n "$file_ts" ] && [ $((now_ts - file_ts)) -le 5 ]; then
+              continue
+            fi
+            ;;
+        esac
       fi
-      live_mode="$(printf '%s' "$live_cfg" | sed -n 's/.*"mode":"\([^"]*\)".*/\1/p')"
-      # Reset persistent QUIC/UDP outbound pools (Hysteria2/TUIC/AnyTLS/WireGuard) via a
-      # light force=false reload (~40ms, keeps TUN & routes intact) with interface-name pinned.
-      if [ "$live_mode" != "direct" ] && grep -qiE 'type:[[:space:]]*(hysteria2?|tuic|anytls|wireguard)' "$CFG" 2>/dev/null; then
-        soft_reload_with_uplink "$cur_if"
+      rebind_uplink "$cur_if" "$cur_ip" "$live_cfg" "handoff"
+    elif [ $((tick % 5)) -eq 0 ]; then
+      # Periodic self-heal: if Mihomo's live interface-name is missing, invalid, or stuck on
+      # a stale interface while a healthy uplink is active, rebind silently without notifying.
+      live_cfg="$(raw_http GET /configs "")"
+      if printf '%s' "$live_cfg" | grep -q '"interface-name":'; then
+        live_if="$(printf '%s' "$live_cfg" | sed -n 's/.*"interface-name":"\([^"]*\)".*/\1/p')"
+        if [ "$live_if" != "$cur_if" ]; then
+          rebind_uplink "$cur_if" "$cur_ip" "$live_cfg" "self-heal"
+        fi
       fi
-      case "$live_mode" in
-        rule|global|direct)
-          raw_http PATCH /configs "{\"interface-name\":\"$cur_if\",\"mode\":\"$live_mode\"}" >/dev/null
-          ;;
-        *)
-          raw_http PATCH /configs "{\"interface-name\":\"$cur_if\"}" >/dev/null
-          ;;
-      esac
-      raw_http DELETE /connections "" >/dev/null
-      raw_http POST /cache/dns/flush "" >/dev/null
-      printf '%s' "$cur_tok" > "$LAST_UPLINK_FILE" 2>/dev/null
-      echo "level=info msg=\"[netwatch] rebound outbound interface => $cur_if ($cur_ip), flushed stale connections & DNS\"" >> "$LOGF"
-      notify_handoff "$cur_if"
     fi
   done
   # The core exited while we were watching (crash / OOM / force-stop). Its TUN
@@ -533,8 +662,8 @@ start_netwatch() {
 # explicitly on start; the app and netwatch keep it updated afterwards.
 pin_uplink() {
   up_if=$(default_uplink_iface)
-  if [ -n "$up_if" ]; then
-    up_ip=$(iface_ipv4 "$up_if")
+  up_ip=$(iface_addr_token "$up_if")
+  if is_valid_uplink_name "$up_if" && [ -n "$up_ip" ]; then
     raw_http PATCH /configs "{\"interface-name\":\"$up_if\"}" >/dev/null
     printf '%s' "${up_if}|${up_ip}" > "$LAST_UPLINK_FILE" 2>/dev/null
   fi

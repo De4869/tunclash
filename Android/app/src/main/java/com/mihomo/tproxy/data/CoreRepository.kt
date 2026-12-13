@@ -368,7 +368,11 @@ class CoreRepository(
         val interfaceName = effectiveSnapshot.interfaceName
         if (!_coreState.value.coreRunning && api.version() == null) return
         val lastHandled = core.readLastUplink()
-        val uplinkToken = if (interfaceName.isNotBlank()) "$interfaceName|${effectiveSnapshot.ipv4}" else ""
+        val uplinkToken = if (NetworkRecovery.isPhysicalUplink(interfaceName) && effectiveSnapshot.ipv4.isNotBlank()) {
+            "$interfaceName|${effectiveSnapshot.ipv4}"
+        } else {
+            ""
+        }
         // Only allow targeted QUIC soft-reload when no config write is currently in progress.
         val lockedForReload = engineMutex.tryLock()
         val reloadPath = if (lockedForReload) core.prepareReloadConfig(interfaceName) else ""
@@ -502,10 +506,24 @@ class CoreRepository(
      * works. Android always knows the live uplink; pin it through the controller instead.
      */
     private fun ensureUplinkBound(liveConfig: org.json.JSONObject?) {
+        val liveIface = liveConfig?.optString("interface-name").orEmpty()
         val uplink = NetworkRecovery.currentUplinkInterface(app)
-        if (!NetworkRecovery.isPhysicalUplink(uplink)) return
-        if (liveConfig?.optString("interface-name").orEmpty() == uplink) return
-        api.setInterfaceName(uplink)
+        if (!NetworkRecovery.isPhysicalUplink(uplink)) {
+            if (liveIface.isNotBlank() && !NetworkRecovery.isPhysicalUplink(liveIface)) {
+                api.setInterfaceName("")
+            }
+            return
+        }
+        if (liveIface == uplink) return
+        if (api.setInterfaceName(uplink)) {
+            api.closeAllConnections()
+            api.flushDnsCache()
+            val ipv4 = networkMonitor.currentSnapshot()
+                ?.takeIf { it.interfaceName == uplink }
+                ?.ipv4
+                .orEmpty()
+            if (ipv4.isNotBlank()) core.writeLastUplink("$uplink|$ipv4")
+        }
     }
 
     /** Same, but without relying on a controller config snapshot (used right after start/reload). */
@@ -617,7 +635,9 @@ class CoreRepository(
             // Bind the live uplink before anything dials; see ensureUplinkBound().
             bindPhysicalUplink()
             networkMonitor.currentSnapshot()?.let { snap ->
-                if (snap.interfaceName.isNotBlank()) core.writeLastUplink("${snap.interfaceName}|${snap.ipv4}")
+                if (NetworkRecovery.isPhysicalUplink(snap.interfaceName) && snap.ipv4.isNotBlank()) {
+                    core.writeLastUplink("${snap.interfaceName}|${snap.ipv4}")
+                }
             }
             val mode = desiredMode()
             api.setMode(mode)

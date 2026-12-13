@@ -65,4 +65,16 @@ class NetworkMonitorTest {
         org.junit.Assert.assertFalse(com.mihomo.tproxy.core.NetworkRecovery.isStatefulTransport("Vless"))
         org.junit.Assert.assertFalse(com.mihomo.tproxy.core.NetworkRecovery.isStatefulTransport("Trojan"))
     }
+
+    @Test
+    fun isPhysicalUplinkRejectsNumericTableIdsAndVirtualDevices() {
+        val valid = listOf("wlan0", "wlan1", "rmnet_data0", "rmnet_data7", "ccmni0", "eth0", "pdp0", "v4-rmnet_data7")
+        val invalid = listOf("", "1024", "1032", "0", "mihomo0", "lo", "tun0", "utun0", "dummy0", "abd_dns", "rndis0", "ncm0", "swlan0", "wlan0_local", "local_network", "bt-pan")
+        valid.forEach { iface ->
+            org.junit.Assert.assertTrue("expected valid uplink: $iface", com.mihomo.tproxy.core.NetworkRecovery.isPhysicalUplink(iface))
+        }
+        invalid.forEach { iface ->
+            org.junit.Assert.assertFalse("expected rejected uplink: $iface", com.mihomo.tproxy.core.NetworkRecovery.isPhysicalUplink(iface))
+        }
+    }
 }

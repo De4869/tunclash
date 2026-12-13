@@ -108,8 +108,8 @@ object ConfigComposer {
     }.distinct()
 
     private fun fallbackDns(s: ProxySettings): List<String> = when (s.dnsPreset) {
-        "google" -> listOf("https://dns.google/dns-query", "tls://8.8.8.8:853")
-        "cf" -> listOf("https://cloudflare-dns.com/dns-query", "tls://1.1.1.1:853")
+        "google" -> listOf("https://dns.google/dns-query")
+        "cf" -> listOf("https://cloudflare-dns.com/dns-query")
         "custom" -> emptyList()
         else -> listOf("https://dns.google/dns-query", "https://cloudflare-dns.com/dns-query")
     }
@@ -215,10 +215,6 @@ object ConfigComposer {
         }
         b.append("  nameserver-policy:\n")
         b.append("    \"geosite:cn,private\": [\"https://dns.alidns.com/dns-query\", \"223.5.5.5\", \"119.29.29.29\"]\n")
-        if (fallback.isNotEmpty()) {
-            val quotedFallback = fallback.joinToString(", ") { Yaml.quote(it) }
-            b.append("    \"geosite:geolocation-!cn,gfw\": [").append(quotedFallback).append("]\n")
-        }
         return b.toString()
     }
 

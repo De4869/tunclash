@@ -370,19 +370,19 @@ rules:
 
         val fallbackSection = outGoogle.substringAfter("  fallback:\n").substringBefore("  fallback-filter:")
         assertTrue(fallbackSection.contains("https://dns.google/dns-query"))
-        assertTrue(fallbackSection.contains("tls://8.8.8.8:853"))
+        assertFalse(fallbackSection.contains("tls://8.8.8.8:853"))
         assertFalse(fallbackSection.contains("\"8.8.8.8\""))
 
         val policySection = outGoogle.substringAfter("  nameserver-policy:\n").substringBefore("\n\n")
         assertTrue(policySection.contains("\"geosite:cn,private\":"))
-        assertTrue(policySection.contains("\"geosite:geolocation-!cn,gfw\": [\"https://dns.google/dns-query\", \"tls://8.8.8.8:853\"]"))
+        assertFalse(policySection.contains("geolocation-!cn"))
         assertTrue(outGoogle.contains("direct-nameserver:\n    - 223.5.5.5"))
 
         val outCf = ConfigComposer.compose(clashSub, settings.copy(dnsPreset = "cf"))
         val cfFallback = outCf.substringAfter("  fallback:\n").substringBefore("  fallback-filter:")
         assertTrue(cfFallback.contains("https://cloudflare-dns.com/dns-query"))
-        assertTrue(cfFallback.contains("tls://1.1.1.1:853"))
-        assertTrue(outCf.contains("\"geosite:geolocation-!cn,gfw\": [\"https://cloudflare-dns.com/dns-query\", \"tls://1.1.1.1:853\"]"))
+        assertFalse(cfFallback.contains("tls://1.1.1.1:853"))
+        assertFalse(outCf.substringAfter("  nameserver-policy:\n").substringBefore("\n\n").contains("geolocation-!cn"))
     }
 
     @Test

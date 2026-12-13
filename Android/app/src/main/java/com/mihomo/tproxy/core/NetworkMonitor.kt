@@ -255,9 +255,22 @@ object NetworkRecovery {
         )
     }
 
+    private val SAFE_IFACE_RE = Regex("[A-Za-z0-9_.-]{1,32}")
+    private val NON_UPLINK_EXACT = setOf(
+        "mihomo0", "lo", "local", "main", "default", "local_network", "bt-pan"
+    )
+    private val NON_UPLINK_PREFIXES = listOf(
+        "tun", "utun", "dummy", "abd_", "rndis", "ncm", "swlan", "ap0", "ap1", "ap_", "softap"
+    )
+
     internal fun isPhysicalUplink(iface: String): Boolean {
         if (iface.isBlank()) return false
-        if (iface == "mihomo0" || iface == "lo" || iface.startsWith("tun") || iface.startsWith("dummy")) return false
+        if (!SAFE_IFACE_RE.matches(iface)) return false
+        // Reject pure numeric routing table IDs (e.g. Android Netd table 1024/1032).
+        if (iface.all { it.isDigit() }) return false
+        if (iface in NON_UPLINK_EXACT) return false
+        if (iface.endsWith("_local")) return false
+        if (NON_UPLINK_PREFIXES.any { iface.startsWith(it) }) return false
         return true
     }
 

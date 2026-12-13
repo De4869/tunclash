@@ -21,8 +21,8 @@ android {
         applicationId = "com.mihomo.tproxy"
         minSdk = 26
         targetSdk = 36
-        versionCode = 26
-        versionName = "1.6.5"
+        versionCode = 27
+        versionName = "1.6.6"
     }
 
     buildFeatures {

@@ -427,7 +427,7 @@ class CoreManager(private val ctx: Context) {
      * safe-path check and never resets `interface-name` to empty during live reloads.
      */
     fun prepareReloadConfig(iface: String): String {
-        val safe = iface.takeIf { it.matches(Regex("[A-Za-z0-9_.-]{1,32}")) } ?: return CONFIG
+        val safe = iface.takeIf { NetworkRecovery.isPhysicalUplink(it) } ?: return CONFIG
         val target = "$DIR/data/.reload.yaml"
         val cmd = "mkdir -p $DIR/data && { printf 'interface-name: \"%s\"\\n' '$safe'; " +
             "grep -v '^interface-name:' '$CONFIG'; } > '$target' && chmod 644 '$target' && echo ok"

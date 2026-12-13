@@ -183,7 +183,6 @@ USECSV=$(echo $USED | tr ' ' ',')
   echo "      - 127.0.0.1/32"
   echo "  nameserver-policy:"
   echo "    \"geosite:cn,private\": [\"https://dns.alidns.com/dns-query\", \"223.5.5.5\", \"119.29.29.29\"]"
-  echo "    \"geosite:geolocation-!cn,gfw\": [\"https://dns.google/dns-query\", \"https://cloudflare-dns.com/dns-query\"]"
   echo ""
   if [ -n "$USED" ]; then
     echo "proxy-providers:"
