@@ -24,6 +24,7 @@ import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.slideOutVertically
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -45,6 +46,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -59,16 +61,13 @@ import androidx.compose.material.icons.rounded.Home
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Snackbar
-import androidx.compose.material3.SnackbarDuration
-import androidx.compose.material3.SnackbarHost
-import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.ripple
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -81,7 +80,9 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.delay
 import androidx.lifecycle.compose.LifecycleStartEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
@@ -119,6 +120,7 @@ object Routes {
     const val NODES = "nodes"
     const val SUBS = "subs"
     const val SETTINGS = "settings"
+    const val SETTINGS_GROUP = "settings/{group}"
     const val LOGS = "logs"
     const val APPS = "apps"
     const val TEST = "test"
@@ -127,6 +129,8 @@ object Routes {
     const val RULES = "rules"
 
     val topLevel = listOf(HOME, NODES, SUBS, SETTINGS)
+
+    fun settingsGroup(group: String): String = "settings/$group"
 }
 
 class MainActivity : ComponentActivity() {
@@ -210,7 +214,8 @@ fun AppRoot(
     }
         var firstRunHandled by rememberSaveable { mutableStateOf(false) }
         var notifPrompted by rememberSaveable { mutableStateOf(false) }
-        val snackbar = remember { SnackbarHostState() }
+        var toastMessage by remember { mutableStateOf<String?>(null) }
+        var toastToken by remember { mutableLongStateOf(0L) }
 
         val ctx = LocalContext.current
         val notifPermLauncher = rememberLauncherForActivityResult(
@@ -262,9 +267,15 @@ fun AppRoot(
 
         LaunchedEffect(homeVm) {
             homeVm.messages.collect { msg ->
-                snackbar.currentSnackbarData?.dismiss()
-                snackbar.showSnackbar(msg, duration = SnackbarDuration.Short)
+                toastMessage = msg
+                toastToken++
             }
+        }
+        LaunchedEffect(toastToken) {
+            val current = toastMessage ?: return@LaunchedEffect
+            val isError = isErrorToast(current)
+            delay(if (isError) 3600L else 2200L)
+            if (toastMessage == current) toastMessage = null
         }
 
         val showBottomBar = currentRoute in Routes.topLevel
@@ -352,6 +363,20 @@ fun AppRoot(
                             composable(Routes.SETTINGS) {
                                 SettingsScreen(
                                     vm = settingsVm,
+                                    onOpenGroup = { group -> navController.navigate(Routes.settingsGroup(group)) }
+                                )
+                            }
+                            composable(
+                                route = Routes.SETTINGS_GROUP,
+                                enterTransition = { slideInHorizontally(subEnterSpring) { (it * 0.24f).toInt() } + fadeIn(tween(220, easing = FastOutSlowInEasing)) },
+                                exitTransition = { slideOutHorizontally(subEnterSpring) { -(it * 0.08f).toInt() } + fadeOut(tween(160)) },
+                                popEnterTransition = { slideInHorizontally(subEnterSpring) { -(it * 0.12f).toInt() } + fadeIn(tween(220)) },
+                                popExitTransition = { slideOutHorizontally(subEnterSpring) { (it * 0.25f).toInt() } + fadeOut(tween(180)) }
+                            ) { entry ->
+                                com.mihomo.tproxy.ui.SettingsCategoryScreen(
+                                    group = entry.arguments?.getString("group").orEmpty(),
+                                    vm = settingsVm,
+                                    onBack = { navController.popBackStack() },
                                     onOpenApps = { navController.navigate(Routes.APPS) },
                                     onOpenLogs = { navController.navigate(Routes.LOGS) },
                                     onOpenConnections = { navController.navigate(Routes.CONNECTIONS) },
@@ -429,19 +454,14 @@ fun AppRoot(
                     InstallingOverlay(coreState.installing!!)
                 }
 
-                SnackbarHost(
-                    hostState = snackbar,
+                TopToastPill(
+                    message = toastMessage,
+                    onDismiss = { toastMessage = null },
                     modifier = Modifier
-                        .align(Alignment.BottomCenter)
-                        .padding(bottom = if (showBottomBar) 96.dp else 24.dp)
-                ) { data ->
-                    Snackbar(
-                        snackbarData = data,
-                        shape = RoundedCornerShape(18.dp),
-                        containerColor = MaterialTheme.colorScheme.inverseSurface,
-                        contentColor = MaterialTheme.colorScheme.inverseOnSurface
-                    )
-                }
+                        .align(Alignment.TopCenter)
+                        .windowInsetsPadding(WindowInsets.statusBars)
+                        .padding(top = 8.dp, start = 20.dp, end = 20.dp)
+                )
 
                 if (showAdd) {
                     AddProfileDialog(
@@ -606,6 +626,82 @@ fun InstallingOverlay(text: String) {
                 Text("正在初始化内核", style = MaterialTheme.typography.titleMedium, color = cs.onSurface)
                 Spacer(Modifier.height(4.dp))
                 Text(text, style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
+            }
+        }
+    }
+}
+
+private fun isErrorToast(message: String): Boolean =
+    message.contains("失败") ||
+        message.contains("未通过") ||
+        message.contains("未获得") ||
+        message.contains("未生效") ||
+        message.contains("异常") ||
+        message.contains("无效") ||
+        message.contains("不可用") ||
+        message.contains("无法") ||
+        message.contains("未响应")
+
+@Composable
+private fun TopToastPill(
+    message: String?,
+    onDismiss: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val cs = MaterialTheme.colorScheme
+    var rendered by remember { mutableStateOf("") }
+    if (!message.isNullOrBlank()) rendered = message
+    val isError = isErrorToast(rendered)
+    val bg = if (isError) cs.errorContainer else cs.surfaceContainerHigh
+    val fg = if (isError) cs.onErrorContainer else cs.onSurface
+    val dot = if (isError) cs.error else cs.primary
+    val border = if (isError) cs.error.copy(alpha = 0.24f) else cs.outlineVariant.copy(alpha = 0.48f)
+
+    AnimatedVisibility(
+        visible = !message.isNullOrBlank(),
+        modifier = modifier,
+        enter = slideInVertically(
+            animationSpec = spring(dampingRatio = 0.84f, stiffness = 520f),
+            initialOffsetY = { -it }
+        ) + fadeIn(tween(180)),
+        exit = slideOutVertically(
+            animationSpec = tween(160, easing = FastOutLinearInEasing),
+            targetOffsetY = { -it / 2 }
+        ) + fadeOut(tween(140))
+    ) {
+        Surface(
+            shape = CircleShape,
+            color = bg,
+            contentColor = fg,
+            tonalElevation = 4.dp,
+            shadowElevation = 6.dp,
+            border = BorderStroke(1.dp, border),
+            modifier = Modifier
+                .widthIn(max = 320.dp)
+                .clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null,
+                    onClick = onDismiss
+                )
+        ) {
+            Row(
+                modifier = Modifier.padding(horizontal = 14.dp, vertical = 9.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(6.dp)
+                        .clip(CircleShape)
+                        .background(dot)
+                )
+                Text(
+                    text = rendered,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = fg,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
             }
         }
     }

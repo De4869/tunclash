@@ -61,11 +61,20 @@ class SettingsRepositoryTest {
 
         // Mutations persist through DataStore
         assertEquals("proxy", repo.settings.value.tetherMode)
-        repo.updateSettings(repo.settings.value.copy(dynamicColor = false, mode = "rule", tetherMode = "bypass"))
+        assertEquals(false, repo.settings.value.overlayNetworkSwitch)
+        repo.updateSettings(
+            repo.settings.value.copy(
+                dynamicColor = false,
+                mode = "rule",
+                tetherMode = "bypass",
+                overlayNetworkSwitch = true
+            )
+        )
         delay(150)
         assertEquals(false, repo.settings.value.dynamicColor)
         assertEquals("rule", repo.settings.value.mode)
         assertEquals("bypass", repo.settings.value.tetherMode)
+        assertEquals(true, repo.settings.value.overlayNetworkSwitch)
     }
 
     @Test

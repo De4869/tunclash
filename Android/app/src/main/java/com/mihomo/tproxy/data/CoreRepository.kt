@@ -3,6 +3,8 @@ package com.mihomo.tproxy.data
 import android.app.Application
 import com.mihomo.tproxy.BuildConfig
 import com.mihomo.tproxy.HandoffNotifier
+import com.mihomo.tproxy.HandoffOverlay
+import com.mihomo.tproxy.core.BackgroundKeepAlive
 import com.mihomo.tproxy.core.ConfigComposer
 import com.mihomo.tproxy.core.CoreManager
 import com.mihomo.tproxy.core.CoreUpdater
@@ -245,8 +247,9 @@ class CoreRepository(
         // policy rules behind while nothing is listening: clean up before starting.
         if (!core.status()) core.cleanupStaleRouting()
         if (!ensureInstalled()) return
-        core.syncNotifyFlag(settingsRepo.settings.value.notifyNetworkSwitch)
-        core.syncTetherMode(settingsRepo.settings.value.tetherMode, applyNow = core.status())
+        val bootSettings = settingsRepo.settings.value
+        core.syncNotifyFlag(bootSettings.notifyNetworkSwitch || bootSettings.overlayNetworkSwitch)
+        core.syncTetherMode(bootSettings.tetherMode, applyNow = core.status())
         refreshStatus()
         if (isForeground) {
             startStreams()
@@ -350,6 +353,9 @@ class CoreRepository(
         }
         val msg = "网络切换后代理无法恢复 · 已停止代理并恢复直连"
         emitMessage(msg)
+        if (!isForeground && !(HandoffNotifier.canPostPromoted(app) && HandoffNotifier.hasPermission(app)) && HandoffOverlay.canDraw(app)) {
+            HandoffOverlay.show(app, msg, critical = true)
+        }
         HandoffNotifier.show(app, msg, critical = true)
     }
 
@@ -423,16 +429,42 @@ class CoreRepository(
                 delay(3500L)
                 _coreState.update { if (it.lastNetworkEvent == msg) it.copy(lastNetworkEvent = "") else it }
             }
-        } else if (settingsRepo.settings.value.notifyNetworkSwitch) {
-            HandoffNotifier.show(app, msg)
+        } else {
+            val curSettings = settingsRepo.settings.value
+            if (curSettings.notifyNetworkSwitch || curSettings.overlayNetworkSwitch) {
+                val useNativeIsland = HandoffNotifier.canPostPromoted(app) && HandoffNotifier.hasPermission(app)
+                if (useNativeIsland) {
+                    HandoffNotifier.show(app, msg)
+                } else if (!HandoffOverlay.show(app, msg)) {
+                    HandoffNotifier.show(app, msg)
+                }
+            }
         }
     }
 
-    fun setNotifyNetworkSwitch(enabled: Boolean) {
+    fun setHandoffAlertEnabled(enabled: Boolean) {
         scope.launch {
-            settingsRepo.updateSettings(settingsRepo.settings.value.copy(notifyNetworkSwitch = enabled))
+            val next = settingsRepo.settings.value.copy(
+                notifyNetworkSwitch = enabled,
+                overlayNetworkSwitch = false
+            )
+            settingsRepo.updateSettings(next)
             core.syncNotifyFlag(enabled)
-            emitMessage(if (enabled) "已开启后台切网提醒" else "已关闭后台切网提醒")
+        }
+    }
+
+    fun setHandoffAlertMode(notify: Boolean, overlay: Boolean) {
+        setHandoffAlertEnabled(notify || overlay)
+    }
+
+    fun setNotifyNetworkSwitch(enabled: Boolean) = setHandoffAlertEnabled(enabled)
+
+    fun setOverlayNetworkSwitch(enabled: Boolean) = setHandoffAlertEnabled(enabled)
+
+    fun boostBackgroundKeepAlive(includeDeviceIdle: Boolean = false, onDone: (Boolean) -> Unit = {}) {
+        scope.launch {
+            val ok = BackgroundKeepAlive.applyRootBackgroundAllow(app, includeDeviceIdle = includeDeviceIdle)
+            onDone(ok)
         }
     }
 
@@ -462,7 +494,11 @@ class CoreRepository(
             // Left alone they blackhole every packet, so restore direct networking.
             core.cleanupStaleRouting()
             emitMessage("内核异常退出，已恢复直连")
-            HandoffNotifier.show(app, "内核异常退出 · 已恢复直连，可重新开启代理", critical = true)
+            val crashMsg = "内核异常退出 · 已恢复直连，可重新开启代理"
+            if (!isForeground && settingsRepo.settings.value.overlayNetworkSwitch) {
+                HandoffOverlay.show(app, crashMsg, critical = true)
+            }
+            HandoffNotifier.show(app, crashMsg, critical = true)
         }
         val startedAt = when {
             !running -> 0L
@@ -602,7 +638,6 @@ class CoreRepository(
             if (api.version() != null || core.status()) {
                 applyCurrentNetworkPolicy()
             }
-            emitMessage("场景策略已更新")
         }
     }
 
@@ -707,7 +742,7 @@ class CoreRepository(
                     if (!running) {
                         settingsRepo.setPaused(false)
                         core.clearPauseFlag()
-                        if (startEngineLocked()) emitMessage("代理已开启")
+                        startEngineLocked()
                     } else {
                         val liveMode = api.configs()?.optString("mode").orEmpty()
                         val paused = liveMode == "direct" &&
@@ -719,7 +754,6 @@ class CoreRepository(
                             if (paused) core.clearPauseFlag()
                             else core.setPauseFlag(settingsRepo.settings.value.mode)
                         }
-                        emitMessage(if (paused) "代理已恢复" else "代理已暂停（内核仍在运行）")
                     }
                     refreshStatus(light = true)
                 } finally {
@@ -754,7 +788,6 @@ class CoreRepository(
                             mode = settingsRepo.settings.value.mode
                         )
                     }
-                    emitMessage("内核已停止")
                 } finally {
                     expectingStop = false
                     onComplete()
@@ -777,7 +810,7 @@ class CoreRepository(
                 }
                 try {
                     delay(300)
-                    if (startEngineLocked()) emitMessage("已重启") else emitMessage("重启失败")
+                    if (!startEngineLocked()) emitMessage("重启失败")
                     refreshStatus()
                 } finally {
                     _coreState.update { it.copy(busy = false) }
@@ -796,13 +829,6 @@ class CoreRepository(
                 settingsRepo.updateSettings(next)
                 if (api.version() != null || core.status()) api.setMode(mode)
                 _coreState.update { it.copy(mode = mode, paused = false) }
-                emitMessage(
-                    when (mode) {
-                        "global" -> "全局代理"
-                        "direct" -> "全局直连"
-                        else -> "规则模式"
-                    }
-                )
             } finally {
                 onComplete()
             }
@@ -838,13 +864,6 @@ class CoreRepository(
             if (core.binaryExists() || running) {
                 core.syncTetherMode(s.tetherMode, applyNow = running)
             }
-            emitMessage(
-                when (s.tetherMode) {
-                    "proxy" -> "热点/USB 共享已设为共享代理"
-                    "bypass" -> "热点/USB 共享已设为绕过直连"
-                    else -> "热点/USB 共享适配已关闭"
-                }
-            )
             return@withLock true
         }
         val previous = if (running) core.readConfig() else ""
@@ -852,7 +871,6 @@ class CoreRepository(
         // must still be savable before the first install.
         if (!running && !core.binaryExists()) {
             settingsRepo.updateSettings(s)
-            emitMessage("设置已保存")
             return@withLock true
         }
         // Validate the candidate itself. Persisting first would allow a bad rule
@@ -896,7 +914,6 @@ class CoreRepository(
                 api.flushFakeIpCache()
             }
             if (settingsRepo.paused.value) api.setMode("direct") else applyCurrentNetworkPolicy()
-            emitMessage("配置已热重载")
             return@withLock true
         }
         // Keep the running and persisted configuration aligned. The new settings
@@ -918,7 +935,6 @@ class CoreRepository(
             val next = settingsRepo.settings.value.copy(bootStart = enabled)
             settingsRepo.updateSettings(next)
             core.setBootStart(enabled, next)
-            emitMessage(if (enabled) "已设置开机自启" else "已关闭开机自启")
         }
     }
 
@@ -1167,6 +1183,29 @@ class CoreRepository(
                 add("路由数（table 2022）" to kv["routes"].orEmpty())
                 add("其它 TUN 设备" to kv["tun"].orEmpty().trimEnd(',').ifBlank { "无" })
                 add("第三方广告拦截" to if (kv["abd"] == "running") "ADBlocker 运行中（兼容共存）" else "无")
+                add(
+                    "后台电池策略" to if (BackgroundKeepAlive.isIgnoringBatteryOptimizations(app)) {
+                        "无限制（推荐）"
+                    } else {
+                        "受系统省电限制（建议设为无限制）"
+                    }
+                )
+                val curSettings = settingsRepo.settings.value
+                val handoffOn = curSettings.notifyNetworkSwitch || curSettings.overlayNetworkSwitch
+                add(
+                    "切网提醒通道" to when {
+                        !handoffOn -> "已关闭"
+                        HandoffNotifier.canPostPromoted(app) && HandoffNotifier.hasPermission(app) ->
+                            "自动适配 · 系统灵动岛 / 实时胶囊"
+                        HandoffNotifier.canPostPromoted(app) ->
+                            "待授予系统通知权限"
+                        BackgroundKeepAlive.canDrawOverlays(app) ->
+                            "自动适配 · 跨应用悬浮胶囊"
+                        HandoffNotifier.hasPermission(app) ->
+                            "系统轻通知（授予悬浮窗可升级顶部胶囊）"
+                        else -> "缺少通知 / 悬浮窗权限"
+                    }
+                )
                 add("内核日志大小" to (kv["logkb"]?.toLongOrNull()?.let { "${it} KB" } ?: "-"))
                 add("回滚备份" to if (kv["backup"] == "yes") "已保留" else "无")
                 add("ctl.sh 校验值" to kv["ctl"].orEmpty())

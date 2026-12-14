@@ -100,11 +100,32 @@ object ConfigComposer {
         "119.29.29.29"
     )
 
+    private val DIRECT_DNS = listOf(
+        "223.5.5.5",
+        "119.29.29.29",
+        "https://dns.alidns.com/dns-query"
+    )
+
+    /**
+     * Pins built-in domestic resolvers to DIRECT so `respect-rules: true` can never loop
+     * domestic DNS through a proxy in global mode or third-party rule sets, and disables
+     * AAAA lookups when IPv6 proxy is off so IPv4-only links never dial unreachable IPv6.
+     */
+    private fun tagDomesticDns(servers: List<String>, ipv6: Boolean, pinDirect: Boolean): List<String> {
+        val params = buildList {
+            if (pinDirect) add("DIRECT")
+            if (!ipv6) add("disable-ipv6=true")
+        }
+        if (params.isEmpty()) return servers
+        val suffix = "#" + params.joinToString("&")
+        return servers.map { s -> if ('#' in s) s else s + suffix }
+    }
+
     private fun primaryDns(s: ProxySettings): List<String> = when (s.dnsPreset) {
-        "google", "cf" -> DOMESTIC_FAST_DNS
+        "google", "cf" -> tagDomesticDns(DOMESTIC_FAST_DNS, s.ipv6, pinDirect = true)
         "custom" -> s.customDns.split(",", "\n").map { it.trim() }.filter { it.isNotBlank() }
-            .ifEmpty { DOMESTIC_DNS }
-        else -> DOMESTIC_DNS
+            .ifEmpty { tagDomesticDns(DOMESTIC_DNS, s.ipv6, pinDirect = true) }
+        else -> tagDomesticDns(DOMESTIC_DNS, s.ipv6, pinDirect = true)
     }.distinct()
 
     private fun fallbackDns(s: ProxySettings): List<String> = when (s.dnsPreset) {
@@ -132,6 +153,10 @@ object ConfigComposer {
         // Keep the core dual-stack: IPv6 is rejected by a rule when the user
         // turns it off, instead of blocking IPv6 in the system (which breaks IMS).
         b.append("ipv6: true\n")
+        // Bit 24 (0x1000000) sits cleanly above Android Netd's fwmark bits (0..19) and below
+        // ADBlocker's marks (bits 26..27); paired with ctl.sh pref 8920 bypass it guarantees
+        // mihomo's own sockets never loop back into mihomo0 even while offline / switching.
+        b.append("routing-mark: 16777216\n")
         b.append("unified-delay: true\n")
         b.append("tcp-concurrent: true\n")
         b.append("keep-alive-idle: 15\n")
@@ -159,7 +184,10 @@ object ConfigComposer {
         b.append("  device: mihomo0\n")
         b.append("  ipv6: true\n")
         b.append("  auto-route: true\n")
-        b.append("  auto-detect-interface: true\n")
+        // App NetworkMonitor + ctl.sh netwatch pin the live Android default uplink explicitly;
+        // sing-tun's built-in netlink monitor misreads Android Netd policy routing and flips
+        // onto IPv6-only VoLTE/IMS interfaces (rmnet_data3/4), cancelling in-flight DNS/TCP.
+        b.append("  auto-detect-interface: false\n")
         b.append("  dns-hijack:\n    - any:53\n")
         if (s.perAppEnabled && s.perAppUids.isNotEmpty()) {
             val key = if (s.perAppWhitelist) "include-uid" else "exclude-uid"
@@ -196,9 +224,18 @@ object ConfigComposer {
             "+.battlenet.com.cn", "+.wotgame.cn",
             "+.stun.*", "+.stun.*.*", "+.stun.*.*.*"
         ).forEach { b.append("    - ").append(Yaml.quote(it)).append("\n") }
-        b.append("  default-nameserver:\n    - 223.5.5.5\n    - 119.29.29.29\n")
-        b.append("  proxy-server-nameserver:\n    - 223.5.5.5\n    - 119.29.29.29\n    - \"https://dns.alidns.com/dns-query\"\n")
-        b.append("  direct-nameserver:\n    - 223.5.5.5\n    - 119.29.29.29\n    - \"https://dns.alidns.com/dns-query\"\n")
+        b.append("  default-nameserver:\n")
+        tagDomesticDns(listOf("223.5.5.5", "119.29.29.29"), s.ipv6, pinDirect = false).forEach {
+            b.append("    - ").append(Yaml.quote(it)).append("\n")
+        }
+        b.append("  proxy-server-nameserver:\n")
+        tagDomesticDns(DIRECT_DNS, s.ipv6, pinDirect = false).forEach {
+            b.append("    - ").append(Yaml.quote(it)).append("\n")
+        }
+        b.append("  direct-nameserver:\n")
+        tagDomesticDns(DIRECT_DNS, s.ipv6, pinDirect = false).forEach {
+            b.append("    - ").append(Yaml.quote(it)).append("\n")
+        }
         b.append("  direct-nameserver-follow-policy: false\n")
         b.append("  nameserver:\n")
         primary.forEach { b.append("    - ").append(Yaml.quote(it)).append("\n") }
@@ -213,8 +250,10 @@ object ConfigComposer {
             b.append("      - 0.0.0.0/32\n")
             b.append("      - 127.0.0.1/32\n")
         }
+        val cnPolicyDns = tagDomesticDns(DOMESTIC_FAST_DNS, s.ipv6, pinDirect = true)
+            .joinToString(", ") { Yaml.quote(it) }
         b.append("  nameserver-policy:\n")
-        b.append("    \"geosite:cn,private\": [\"https://dns.alidns.com/dns-query\", \"223.5.5.5\", \"119.29.29.29\"]\n")
+        b.append("    \"geosite:cn,private\": [").append(cnPolicyDns).append("]\n")
         return b.toString()
     }
 

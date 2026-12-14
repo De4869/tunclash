@@ -212,7 +212,6 @@ class SettingsViewModel(
 
     fun setSkipTlsVerify(enabled: Boolean) {
         settingsRepo.updateSettings(settingsRepo.settings.value.copy(skipTlsVerify = enabled))
-        coreRepo.emitMessage(if (enabled) "已开启：订阅下载将跳过证书校验" else "已恢复订阅证书校验")
     }
 
     fun applySettings(s: ProxySettings) = coreRepo.applySettings(s)
@@ -227,12 +226,16 @@ class SettingsViewModel(
 
     fun setAllowExternalControl(enabled: Boolean) {
         AutomationGate.setEnabled(coreRepo.appContext, enabled)
-        coreRepo.emitMessage(
-            if (enabled) "已允许外部控制：Tasker 等工具可通过广播/深链操作代理"
-            else "已关闭外部控制：第三方应用无法再操作代理"
-        )
     }
+    fun setHandoffAlertEnabled(enabled: Boolean) = coreRepo.setHandoffAlertEnabled(enabled)
+    fun setHandoffAlertMode(notify: Boolean, overlay: Boolean) = coreRepo.setHandoffAlertMode(notify, overlay)
     fun setNotifyNetworkSwitch(enabled: Boolean) = coreRepo.setNotifyNetworkSwitch(enabled)
+    fun setOverlayNetworkSwitch(enabled: Boolean) = coreRepo.setOverlayNetworkSwitch(enabled)
+    fun boostBackgroundKeepAlive(includeDeviceIdle: Boolean = false, onDone: (Boolean) -> Unit = {}) {
+        coreRepo.boostBackgroundKeepAlive(includeDeviceIdle = includeDeviceIdle) { ok ->
+            viewModelScope.launch(Dispatchers.Main) { onDone(ok) }
+        }
+    }
     fun checkCoreUpdate() = coreRepo.checkCoreUpdate()
     fun updateCore() = coreRepo.updateCore()
     fun checkAppUpdate() = coreRepo.checkAppUpdate()

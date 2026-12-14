@@ -32,7 +32,7 @@
 |---|---|
 | **mihomo 内核** | arm64 内核随构建拉取最新 release（当前 v1.19.x），支持 VMess / VLESS / Trojan / SS / Hysteria2 / TUIC / AnyTLS / WireGuard 等主流协议，可在 App 或 WebUI 内一键在线升级并支持失败自动回滚 |
 | **无 VPN 槽位** | 直接通过 `/dev/net/tun` + Linux 策略路由（table 2022）接管流量，不创建 `VpnService`，不显示系统 VPN 图标 |
-| **切网无感恢复** | 后台 `netwatch` 守护与 App `NetworkCallback` 双向联动：Wi-Fi ⇄ 移动数据 / 5G 切换时自动重绑内核出站网卡、清理旧连接，并在使用 Hysteria2 / TUIC / AnyTLS / WireGuard / SSH 等有状态协议时定向触发软重载，避免切网后假在线或无流量；内核异常退出自动清理残留策略路由 |
+| **切网无感恢复** | 后台 `netwatch` 守护与 App `NetworkCallback` 双向联动：Wi-Fi ⇄ 移动数据 / 5G 切换时自动重绑内核出站网卡、清理旧连接，并在使用 Hysteria2 / TUIC / AnyTLS / WireGuard / SSH 等有状态协议时定向触发软重载；同时放行系统备选网卡连通性探测，支持 Android 16+ 原生灵动岛 / 实时胶囊（澎湃超级岛、ColorOS 流体云等）与旧版跨应用悬浮胶囊，避免切网假在线、断流与 VoLTE/IMS 网卡劫持 |
 | **订阅导入** | 支持 Clash 订阅链接（http / https，自动识别 YAML / base64 分享链接）、多行粘贴节点链接、本地 YAML；支持自签名 / 内网 HTTPS 证书跳过校验；下载与生成配置前均经 `mihomo -t` 预校验，防止异常配置弄挂代理 |
 | **节点整合** | 多个订阅一键合并，按 `类型+服务器+端口+凭据` 去重、重名自动消歧，自动按地区分组（港/台/日/新/美…）；支持关键词过滤（内置过滤「剩余流量 / 官网 / 试用」等非节点条目预设） |
 | **自动选优** | 并发逐个测试叶子节点延迟（可取消、带实时进度），兼容第三方自定义主策略组名；同时提供 ♻️自动选择 / 🔯故障转移 / ⚖️负载均衡 策略组 |
@@ -47,7 +47,7 @@
 | **运行诊断** | 一键采集应用与内核版本、Android 当前网卡与内核绑定网卡、table 2022 策略规则数、冲突 TUN 设备、`ctl.sh` 校验值与回滚备份状态，支持一键复制不含订阅与凭据的排查报告 |
 | **分流与业务分组** | 内置 GEOSITE / GEOIP 智能分流、全局代理、全局直连；可视化分应用黑白名单（TUN 层 `include-uid` / `exclude-uid`）；内置 AI / 流媒体 / Telegram / 游戏 / Apple / Microsoft 业务分组 |
 | **Google Play 兼容** | Play 下载 CDN（`xn--ngstr-lra8j.com` / `gvt1.com` / `gvt2.com` / `dl.google.com`）自动适配当前订阅主策略组；IPv6 关闭时 TUN 保持双栈，仅在 TUN 出口定向拒绝 IPv6，不影响电话与短信（VoLTE / IMS） |
-| **开机自启与快捷磁贴** | 写入 `/data/adb/service.d/99-mihomo-tproxy.sh`，等待默认路由就绪后拉起内核（最多重试 3 次）；支持通知栏快捷磁贴一键启停 |
+| **开机自启与后台保活** | 写入 `/data/adb/service.d/99-mihomo-tproxy.sh`，等待默认路由就绪后拉起内核（最多重试 3 次）；支持一键开启后台电池无限制与通知栏快捷磁贴启停 |
 | **模块化 + WebUI** | 附带 KernelSU / Magisk 模块（可选），与 App 共用 `/data/adb/mihomo_tproxy` 运行时；模块自带独立 WebUI（概览 / 节点 / 订阅 / 日志），与 App 双向同步运行与暂停状态 |
 | **外观与日志** | Material 3 Expressive 动态配色，跟随系统 / 深色 / 浅色三档，配备自适应矢量图标（支持 Android 13+ 单色主题图标）；实时日志流支持级别筛选、关键字搜索与一键复制 |
 
@@ -74,13 +74,13 @@ tunclash/
 
 | 文件 | 用途 |
 |---|---|
-| `TunClash-v1.6.5.apk` | Android 控制面板 App（内置一键安装内核与脚本） |
-| `TunClash-Module-v1.6.5.zip` | KernelSU / Magisk 模块（可选，含独立 WebUI，可脱离 App 运行） |
+| `TunClash-v1.6.7.apk` | Android 控制面板 App（内置一键安装内核与脚本） |
+| `TunClash-Module-v1.6.7.zip` | KernelSU / Magisk 模块（可选，含独立 WebUI，可脱离 App 运行） |
 
 ### 3.2 只装 App（推荐）
 
 ```bash
-adb install -r TunClash-v1.6.5.apk
+adb install -r TunClash-v1.6.7.apk
 ```
 
 1. 打开 App，在 KernelSU / Magisk 弹窗中授予 Root 权限（勾选记住）。
@@ -91,8 +91,8 @@ adb install -r TunClash-v1.6.5.apk
 ### 3.3 安装模块（可选）
 
 ```bash
-adb push TunClash-Module-v1.6.5.zip /data/local/tmp/
-adb shell su -c "ksud module install /data/local/tmp/TunClash-Module-v1.6.5.zip"
+adb push TunClash-Module-v1.6.7.zip /data/local/tmp/
+adb shell su -c "ksud module install /data/local/tmp/TunClash-Module-v1.6.7.zip"
 ```
 
 模块负责释放内核 / geo / `ctl.sh` 脚本、按 `/data/adb/mihomo_tproxy/auto_start` 开机拉起内核并提供 KernelSU WebUI；与 App 共用同一套运行时目录，状态双向同步。
@@ -141,7 +141,7 @@ App（普通 uid） ──su──▶ /data/adb/mihomo_tproxy/ctl.sh（root 守�
 核心机制：
 
 1. **不占 VPN 槽位**：root 进程直接操作 `/dev/net/tun`，mihomo 通过 sing-tun `auto-route` 在优先级 9000/9001（早于 Android 默认路由规则）插入策略路由，将新建连接导入 table 2022 → `default dev mihomo0`。
-2. **防回环与自动重绑**：开启 `auto-detect-interface: true`；同时由 `ctl.sh netwatch` 与 App `NetworkCallback` 监控系统默认网卡变化，切网时通过 `PATCH /configs {"interface-name": "<新网卡>"}` 重绑出站网卡并清理旧连接；若当前使用 Hysteria2 / TUIC / AnyTLS / WireGuard / SSH 等有状态或 UDP 协议，额外触发定向 `PUT /configs?force=false` 软重载以重建底层传输池，避免旧网卡半开会话导致卡顿或无流量。
+2. **防回环、防劫持与自动重绑**：关闭内核内置 `auto-detect-interface: false` 以避免 Android VoLTE / IMS 专网网卡变动劫持出站并中断在途连接；统一由 `ctl.sh netwatch` 与 App `NetworkCallback` 监控系统默认网卡变化，启动与切网时通过 `PATCH /configs {"interface-name": "<新网卡>"}` 精准绑定默认出站网卡并清理旧连接，同时放行系统对备选网卡的连通性探测；若当前活跃节点使用 Hysteria2 / TUIC / AnyTLS / WireGuard / SSH 等有状态或 UDP 协议，额外触发定向 `PUT /configs?force=false` 软重载以重建底层传输池，避免旧网卡半开会话导致卡顿或无流量。
 3. **DNS 防泄漏**：`dns-hijack: any:53` + Fake-IP，统一接管应用与 netd 发起的 DNS 查询；`direct-nameserver-follow-policy: false` 确保直连域名解析不受代理策略干扰。
 4. **安全校验与热重载**：App 合成配置与模块 `gen.sh` 均先通过 `mihomo -t` 校验配置合法性，再写入 `/data/adb/mihomo_tproxy/data/config.yaml` 并调用 `PUT /configs` 热重载，失败时自动保留原配置不中断现有代理。
 5. **异常退出兜底**：`ctl.sh` 守护内核进程退出状态，意外崩溃后自动执行策略路由与 `ip6tables` 清理，避免设备断网。
@@ -244,7 +244,7 @@ WebUI 基于「网页 + Shell + REST API」，轻量且无需安装客户端；�
 | **场景策略（按 Wi-Fi SSID 自动切换模式）** | ❌ | ✅ |
 | **活跃连接管理与规则中心** | ❌ | ✅ |
 | **平台检测与运行诊断** | ❌ | ✅ |
-| **开机自启开关、快捷磁贴与外部自动化控制** | ❌ | ✅ |
+| **开机自启、后台电池无限制、上岛 / 悬浮切网提醒与快捷磁贴** | ❌ | ✅ |
 
 **搭配建议**：
 

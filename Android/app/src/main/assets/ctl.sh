@@ -11,8 +11,10 @@ LOGF=$DIR/logs/core.log
 PIDF=$DIR/run/core.pid
 WATCH_PIDF=$DIR/run/netwatch.pid
 LAST_UPLINK_FILE=$DIR/run/last_uplink
+START_CFG=$DIR/data/.start.yaml
 RELOAD_CFG=$DIR/data/.reload.yaml
 TETHER_MODE_FILE=$DIR/tether_mode
+SELF_MARK=0x1000000
 TUN=mihomo0
 
 is_running() {
@@ -37,6 +39,7 @@ cleanup_rules() {
     [ -n "$pref" ] || break
     ip rule del pref "$pref" 2>/dev/null || break
   done
+  while ip rule del pref 8920 2>/dev/null; do :; done
   while ip rule del pref 9000 2>/dev/null; do :; done
   while ip rule del pref 9001 2>/dev/null; do :; done
   while ip rule del pref 9010 2>/dev/null; do :; done
@@ -50,13 +53,31 @@ cleanup_rules() {
     [ -n "$pref" ] || break
     ip -6 rule del pref "$pref" 2>/dev/null || break
   done
+  while ip -6 rule del pref 8920 2>/dev/null; do :; done
   while ip -6 rule del pref 9000 2>/dev/null; do :; done
   while ip -6 rule del pref 9001 2>/dev/null; do :; done
   while ip -6 rule del pref 9010 2>/dev/null; do :; done
   ip -6 route flush table 2022 2>/dev/null
   ip link set mihomo0 down 2>/dev/null
   ip link del mihomo0 2>/dev/null
-  rm -f "$LAST_UPLINK_FILE" "$RELOAD_CFG" 2>/dev/null
+  cleanup_netprobe
+  rm -f "$LAST_UPLINK_FILE" "$START_CFG" "$RELOAD_CFG" 2>/dev/null
+  return 0
+}
+
+# Kernel-level anti-loopback shield for mihomo's own sockets (routing-mark: 16777216 = 0x1000000).
+# Ensures mihomo's outbound dials and DNS queries skip table 2022 even if interface-name is empty
+# during cold boot or airplane mode, preventing loopback storms and Fake-IP self-poisoning.
+sync_self_bypass() {
+  while ip rule del pref 8920 2>/dev/null; do :; done
+  while ip -6 rule del pref 8920 2>/dev/null; do :; done
+  is_running || return 0
+  if ip rule show 2>/dev/null | grep -q '^9010:'; then
+    ip rule add pref 8920 fwmark "$SELF_MARK/$SELF_MARK" goto 9010 2>/dev/null
+  fi
+  if ip -6 rule show 2>/dev/null | grep -q '^9010:'; then
+    ip -6 rule add pref 8920 fwmark "$SELF_MARK/$SELF_MARK" goto 9010 2>/dev/null
+  fi
   return 0
 }
 
@@ -146,12 +167,19 @@ tether_mode() {
 # Discover active tether downstream interfaces dynamically from Android Netd rules
 # (priority 18000-19999 on Android 8-11, 21000 on Android 12+; handles swlan0/wlan2/ap0/rndis0/ncm0/usb0/bt-pan).
 # Avoids awk so stock Pixel / minimal AOSP toybox ROMs without /system/bin/awk still work.
-tether_ifaces() {
-  { ip rule show 2>/dev/null; ip -6 rule show 2>/dev/null; } |
+tether_ifaces_from_rules() {
+  {
+    printf '%s\n' "$1"
+    printf '%s\n' "$2"
+  } |
     grep -E '^(1[89][0-9]{3}|2[01][0-9]{3}):' |
     sed -n 's/.* iif \([^ ]*\).*/\1/p' |
     grep -Ev '^(lo|mihomo0|tun|utun|dummy|abd_)' |
     sort -u
+}
+
+tether_ifaces() {
+  tether_ifaces_from_rules "$(ip rule show 2>/dev/null)" "$(ip -6 rule show 2>/dev/null)"
 }
 
 tether_upstream_table() {
@@ -317,6 +345,66 @@ sync_tether() {
   return 0
 }
 
+# ---------- standby network validation bypass ----------
+# Android NetworkStack (UID 1073) & netd DNS (UID 1051) probe standby/candidate
+# physical networks (e.g. 5G while on Wi-Fi, or candidate Wi-Fi while on 5G) using
+# explicit per-network fwmarks (0x10000 | netId, pref 13000/16000). Without bypassing
+# those non-default marks ahead of sing-tun's pref 9001, probes for 5G get hijacked
+# into mihomo0 and forced out a stalled Wi-Fi, blocking automatic Wi-Fi -> 5G failover.
+# The active default network stays in TUN so AOSP/Pixel gstatic checks stay green.
+
+cleanup_netprobe() {
+  while ip rule del pref 8930 2>/dev/null; do :; done
+  while ip -6 rule del pref 8930 2>/dev/null; do :; done
+  return 0
+}
+
+standby_probe_marks_from_rules() {
+  sp_cur="$1"
+  sp_r4="$2"
+  sp_r6="$3"
+  [ -n "$sp_cur" ] || return 0
+  {
+    printf '%s\n' "$sp_r4"
+    printf '%s\n' "$sp_r6"
+  } |
+    grep -E '^(13000|16000):' |
+    sed -n 's/^[0-9]*:.*fwmark \(0x1[0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F]\)\/0x1ffff.* lookup \([^ ]*\).*/\1 \2/p' |
+    sort -u |
+    while read -r mark tbl; do
+      [ -n "$mark" ] && [ -n "$tbl" ] || continue
+      dev="$(resolve_table_uplink "$tbl")" || continue
+      [ "$dev" != "$sp_cur" ] && echo "$mark"
+    done | sort -u
+}
+
+sync_netprobe() {
+  sn_cur="$1"
+  sn_r4="$2"
+  sn_r6="$3"
+  cleanup_netprobe
+  is_running || return 0
+  [ -n "$sn_cur" ] || return 0
+  [ -n "$sn_r4" ] || sn_r4="$(ip rule show 2>/dev/null)"
+  [ -n "$sn_r6" ] || sn_r6="$(ip -6 rule show 2>/dev/null)"
+  marks="$(standby_probe_marks_from_rules "$sn_cur" "$sn_r4" "$sn_r6")"
+  [ -n "$marks" ] || return 0
+  has_9010_v4=0; printf '%s\n' "$sn_r4" | grep -q '^9010:' && has_9010_v4=1
+  has_9010_v6=0; printf '%s\n' "$sn_r6" | grep -q '^9010:' && has_9010_v6=1
+  for m in $marks; do
+    if [ "$has_9010_v4" -eq 1 ]; then
+      ip rule add pref 8930 fwmark "${m}/0x1ffff" uidrange 1073-1073 goto 9010 2>/dev/null
+      ip rule add pref 8930 fwmark "${m}/0x1ffff" uidrange 1051-1051 goto 9010 2>/dev/null
+    fi
+    if [ "$has_9010_v6" -eq 1 ]; then
+      ip -6 rule add pref 8930 fwmark "${m}/0x1ffff" uidrange 1073-1073 goto 9010 2>/dev/null
+      ip -6 rule add pref 8930 fwmark "${m}/0x1ffff" uidrange 1051-1051 goto 9010 2>/dev/null
+    fi
+  done
+  echo "level=info msg=\"[netprobe] standby validation bypass active for marks: $(echo $marks) (default=$sn_cur)\"" >> "$LOGF"
+  return 0
+}
+
 # ---------- root-side network handoff watcher ----------
 # Android Netd switches Wi-Fi <-> Cellular by rewriting ip rule 31000 without
 # always triggering sing-tun's netlink route monitor (which otherwise stalls for
@@ -408,22 +496,26 @@ resolve_table_uplink() {
   return 0
 }
 
-default_uplink_iface() {
+default_uplink_from_rules() {
+  du_r4="$1"
+  du_r6="$2"
   # Android 12+ Netd default network is pref 31000; Android 8-11 uses pref 22000.
   # Prefer IPv4 rules in kernel order, then IPv6 rules for IPv6-only cellular links.
   for pref in 31000 22000; do
-    for tbl in $(ip rule show 2>/dev/null | sed -n "s/^${pref}:.*lookup \([^ ]*\).*/\1/p"); do
+    for tbl in $(printf '%s\n' "$du_r4" | sed -n "s/^${pref}:.*lookup \([^ ]*\).*/\1/p"); do
       if dev="$(resolve_table_uplink "$tbl")"; then
         echo "$dev"
         return 0
       fi
     done
-    for tbl in $(ip -6 rule show 2>/dev/null | sed -n "s/^${pref}:.*lookup \([^ ]*\).*/\1/p"); do
-      if dev="$(resolve_table_uplink "$tbl")"; then
-        echo "$dev"
-        return 0
-      fi
-    done
+    if [ -n "$du_r6" ]; then
+      for tbl in $(printf '%s\n' "$du_r6" | sed -n "s/^${pref}:.*lookup \([^ ]*\).*/\1/p"); do
+        if dev="$(resolve_table_uplink "$tbl")"; then
+          echo "$dev"
+          return 0
+        fi
+      done
+    fi
   done
   # Fallback for non-Netd layouts: inspect main default route, then non-iif named tables.
   dev=$(ip -4 route show table main 2>/dev/null | sed -n '/^default /s/.* dev \([^ ]*\).*/\1/p' | head -n 1)
@@ -434,13 +526,23 @@ default_uplink_iface() {
     echo "$dev"
     return 0
   fi
-  for tbl in $(ip rule show 2>/dev/null | grep -v ' iif ' | sed -n 's/.*lookup \(\(wlan\|rmnet\|ccmni\|eth\|wwan\|pdp\)[^ ]*\).*/\1/p'); do
+  for tbl in $(printf '%s\n' "$du_r4" | grep -v ' iif ' | sed -n 's/.*lookup \(\(wlan\|rmnet\|ccmni\|eth\|wwan\|pdp\)[^ ]*\).*/\1/p'); do
     if dev="$(resolve_table_uplink "$tbl")"; then
       echo "$dev"
       return 0
     fi
   done
   echo ""
+}
+
+default_uplink_iface() {
+  r4="$(ip rule show 2>/dev/null)"
+  dev="$(default_uplink_from_rules "$r4" "")"
+  if [ -n "$dev" ]; then
+    echo "$dev"
+    return 0
+  fi
+  default_uplink_from_rules "$r4" "$(ip -6 rule show 2>/dev/null)"
 }
 
 iface_label() {
@@ -466,8 +568,9 @@ notify_handoff() {
   esac
   if pm path com.mihomo.tproxy >/dev/null 2>&1; then
     # Explicit background broadcast wakes TunClash's lightweight receiver to post a
-    # branded, silent 4s auto-dismissing notification even if HyperOS froze the app.
-    am broadcast --user 0 -n com.mihomo.tproxy/.HandoffNotifyReceiver -f 0x01000000 --es message "$msg" >/dev/null 2>&1
+    # branded floating capsule / 4s notification even if the OEM froze the app.
+    # Backgrounded so netwatch never waits for goAsync()'s ~3.5s overlay animation.
+    am broadcast --user 0 -n com.mihomo.tproxy/.HandoffNotifyReceiver -f 0x01000000 --es message "$msg" >/dev/null 2>&1 &
   elif command -v cmd >/dev/null 2>&1; then
     cmd notification post -t "TunClash" tunclash_net "$msg" >/dev/null 2>&1
   fi
@@ -493,6 +596,38 @@ soft_reload_with_uplink() {
   raw_http PUT "/configs?force=false" "{\"path\":\"$CFG\"}" >/dev/null
 }
 
+# Return 0 if the active outbound leaf uses a stateful QUIC/UDP pool (Hysteria2/TUIC/
+# AnyTLS/WireGuard/SSH); 1 for plain TCP/DIRECT (no soft reload needed); 2 if unknown.
+active_leaf_is_stateful() {
+  pj="$(raw_http GET /proxies "")"
+  [ -n "$pj" ] || return 2
+  lines="$(printf '%s' "$pj" | tr '}' '\n')"
+  cur=""
+  if printf '%s\n' "$lines" | grep -Fq '"name":"🚀 节点选择"'; then
+    cur="🚀 节点选择"
+  else
+    cur="$(printf '%s\n' "$lines" | grep -F '"type":"Selector"' | grep -Fv '"name":"GLOBAL"' | head -n 1 | sed -n 's/.*"name":"\([^"]*\)".*/\1/p')"
+  fi
+  [ -n "$cur" ] || return 2
+  hop=0
+  while [ $hop -lt 5 ]; do
+    hop=$((hop+1))
+    line="$(printf '%s\n' "$lines" | grep -F "\"name\":\"$cur\"" | head -n 1)"
+    [ -n "$line" ] || return 2
+    nxt="$(printf '%s' "$line" | sed -n 's/.*"now":"\([^"]*\)".*/\1/p')"
+    if [ -z "$nxt" ] || [ "$nxt" = "$cur" ]; then
+      ptype="$(printf '%s' "$line" | sed -n 's/.*"type":"\([^"]*\)".*/\1/p' | tr 'A-Z' 'a-z')"
+      case "$ptype" in
+        hysteria|hysteria2|tuic|anytls|wireguard|ssh) return 0 ;;
+        "") return 2 ;;
+        *) return 1 ;;
+      esac
+    fi
+    cur="$nxt"
+  done
+  return 2
+}
+
 rebind_uplink() {
   cur_if="$1"
   cur_ip="$2"
@@ -501,10 +636,14 @@ rebind_uplink() {
   is_valid_uplink_name "$cur_if" || return 1
   [ -n "$cur_ip" ] || return 1
   live_mode="$(printf '%s' "$live_cfg" | sed -n 's/.*"mode":"\([^"]*\)".*/\1/p')"
-  # Reset persistent QUIC/UDP outbound pools (Hysteria2/TUIC/AnyTLS/WireGuard) via a
-  # light force=false reload (~10ms, keeps TUN & routes intact) with interface-name pinned.
+  # Reset persistent QUIC/UDP outbound pools (Hysteria2/TUIC/AnyTLS/WireGuard) only when
+  # the currently selected leaf proxy actually uses one; plain TCP/VLESS skips full reload.
   if [ "$live_mode" != "direct" ] && grep -qiE 'type:[[:space:]]*(hysteria2?|tuic|anytls|wireguard)' "$CFG" 2>/dev/null; then
-    soft_reload_with_uplink "$cur_if"
+    active_leaf_is_stateful
+    sf=$?
+    if [ "$sf" -eq 0 ] || { [ "$sf" -eq 2 ] && [ "$reason" = "handoff" ]; }; then
+      soft_reload_with_uplink "$cur_if"
+    fi
   fi
   case "$live_mode" in
     rule|global|direct)
@@ -536,13 +675,17 @@ stop_netwatch() {
 
 netwatch_loop() {
   sleep 2
-  prev_if="$(default_uplink_iface)"
+  r4="$(ip rule show 2>/dev/null)"
+  r6="$(ip -6 rule show 2>/dev/null)"
+  prev_if="$(default_uplink_from_rules "$r4" "$r6")"
   prev_ip="$(iface_addr_token "$prev_if")"
   if [ -n "$prev_if" ] && [ -n "$prev_ip" ] && [ ! -f "$LAST_UPLINK_FILE" ]; then
     printf '%s' "${prev_if}|${prev_ip}" > "$LAST_UPLINK_FILE" 2>/dev/null
   fi
-  prev_tether="$(tether_mode)|$(tether_ifaces | tr '\n' ',')"
+  prev_tether="$(tether_mode)|$(tether_ifaces_from_rules "$r4" "$r6" | tr '\n' ',')"
   sync_tether
+  prev_probe="${prev_if}|$(standby_probe_marks_from_rules "$prev_if" "$r4" "$r6" | tr '\n' ',')"
+  sync_netprobe "$prev_if" "$r4" "$r6"
   tick=0
   offline_ticks=0
   link_dropped=0
@@ -560,13 +703,28 @@ netwatch_loop() {
         echo "level=info msg=\"[log] rotated core.log at $log_size bytes\"" >> "$LOGF"
       fi
     fi
-    # Dynamically track hotspot / USB / Bluetooth tether interfaces and mode changes.
-    cur_tether="$(tether_mode)|$(tether_ifaces | tr '\n' ',')"
-    if [ "$cur_tether" != "$prev_tether" ]; then
-      prev_tether="$cur_tether"
-      sync_tether
+    # Cache ip rule dump once per tick to minimize netlink overhead (especially with ADBlocker).
+    r4="$(ip rule show 2>/dev/null)"
+    r6=""
+    cur_if="$(default_uplink_from_rules "$r4" "")"
+    if [ -z "$cur_if" ]; then
+      r6="$(ip -6 rule show 2>/dev/null)"
+      cur_if="$(default_uplink_from_rules "$r4" "$r6")"
     fi
-    cur_if="$(default_uplink_iface)"
+    # Track hotspot/USB tether interfaces & standby validation marks every 2s.
+    if [ $((tick % 2)) -eq 0 ]; then
+      [ -n "$r6" ] || r6="$(ip -6 rule show 2>/dev/null)"
+      cur_tether="$(tether_mode)|$(tether_ifaces_from_rules "$r4" "$r6" | tr '\n' ',')"
+      if [ "$cur_tether" != "$prev_tether" ]; then
+        prev_tether="$cur_tether"
+        sync_tether
+      fi
+      cur_probe="${cur_if}|$(standby_probe_marks_from_rules "$cur_if" "$r4" "$r6" | tr '\n' ',')"
+      if [ "$cur_probe" != "$prev_probe" ]; then
+        prev_probe="$cur_probe"
+        sync_netprobe "$cur_if" "$r4" "$r6"
+      fi
+    fi
     cur_ip="$(iface_addr_token "$cur_if")"
     if [ -z "$cur_if" ] || [ -z "$cur_ip" ]; then
       offline_ticks=$((offline_ticks+1))
@@ -591,7 +749,9 @@ netwatch_loop() {
       # Brief settle window so Android finishes assigning IP and the foreground app
       # (if awake) gets first crack at rebinding + group probing.
       sleep 1
-      cur_if="$(default_uplink_iface)"
+      r4="$(ip rule show 2>/dev/null)"
+      r6="$(ip -6 rule show 2>/dev/null)"
+      cur_if="$(default_uplink_from_rules "$r4" "$r6")"
       cur_ip="$(iface_addr_token "$cur_if")"
       if [ -z "$cur_if" ] || [ -z "$cur_ip" ]; then
         continue
@@ -600,6 +760,8 @@ netwatch_loop() {
       link_dropped=0
       prev_if="$cur_if"
       prev_ip="$cur_ip"
+      prev_probe="${cur_if}|$(standby_probe_marks_from_rules "$cur_if" "$r4" "$r6" | tr '\n' ',')"
+      sync_netprobe "$cur_if" "$r4" "$r6"
       cur_tok="${cur_if}|${cur_ip}"
       handled_tok="$(cat "$LAST_UPLINK_FILE" 2>/dev/null)"
       live_cfg="$(raw_http GET /configs "")"
@@ -643,7 +805,7 @@ netwatch_loop() {
   echo "level=warning msg=\"[netwatch] core exited unexpectedly; restored direct networking\"" >> "$LOGF"
   if pm path com.mihomo.tproxy >/dev/null 2>&1; then
     am broadcast --user 0 -n com.mihomo.tproxy/.HandoffNotifyReceiver -f 0x01000000 \
-      --es message "内核已退出 · 已恢复直连，请重新开启代理" --ez critical true >/dev/null 2>&1
+      --es message "内核已退出 · 已恢复直连，请重新开启代理" --ez critical true >/dev/null 2>&1 &
   elif command -v cmd >/dev/null 2>&1; then
     cmd notification post -t "TunClash" tunclash_net "内核已退出 · 已恢复直连" >/dev/null 2>&1
   fi
@@ -664,8 +826,15 @@ pin_uplink() {
   up_if=$(default_uplink_iface)
   up_ip=$(iface_addr_token "$up_if")
   if is_valid_uplink_name "$up_if" && [ -n "$up_ip" ]; then
-    raw_http PATCH /configs "{\"interface-name\":\"$up_if\"}" >/dev/null
+    live_cfg="$(raw_http GET /configs "")"
+    live_if="$(printf '%s' "$live_cfg" | sed -n 's/.*"interface-name":"\([^"]*\)".*/\1/p')"
+    if [ "$live_if" != "$up_if" ]; then
+      raw_http PATCH /configs "{\"interface-name\":\"$up_if\"}" >/dev/null
+      raw_http DELETE /connections "" >/dev/null
+      raw_http POST /cache/dns/flush "" >/dev/null
+    fi
     printf '%s' "${up_if}|${up_ip}" > "$LAST_UPLINK_FILE" 2>/dev/null
+    echo "level=info msg=\"[netwatch] pinned initial outbound interface => $up_if ($up_ip)\"" >> "$LOGF"
   fi
   return 0
 }
@@ -681,14 +850,30 @@ start() {
   if [ -f "$LOGF" ]; then mv -f "$LOGF" "$LOGF.old"; fi
   preflight_conflicts
   cd $DIR/data || return 1
-  nohup $BIN -d $DIR/data -f $CFG >> $LOGF 2>&1 &
+  # Pre-bind the live physical uplink BEFORE mihomo spawns so the very first DNS/UDP
+  # sockets use SO_BINDTODEVICE and never hit a startup-window loopback into mihomo0.
+  RUN_CFG="$CFG"
+  init_if="$(default_uplink_iface)"
+  if is_valid_uplink_name "$init_if" && [ -f "$CFG" ]; then
+    {
+      printf 'interface-name: "%s"\n' "$init_if"
+      grep -v '^interface-name:' "$CFG"
+    } > "$START_CFG" 2>/dev/null
+    if [ -s "$START_CFG" ]; then
+      chmod 644 "$START_CFG" 2>/dev/null
+      RUN_CFG="$START_CFG"
+    fi
+  fi
+  nohup $BIN -d $DIR/data -f "$RUN_CFG" >> $LOGF 2>&1 &
   echo $! > $PIDF
   i=0
   while [ $i -lt 80 ]; do
     if grep -q "RESTful API listening" $LOGF 2>/dev/null || { [ $((i % 4)) -eq 3 ] && raw_http GET /version "" | grep -q '"version"'; }; then
+      sync_self_bypass
       block_tun_ipv6
       pin_uplink
       sync_tether
+      sync_netprobe "$(default_uplink_iface)" "" ""
       start_netwatch
       echo started
       return 0
@@ -703,9 +888,11 @@ start() {
     sleep 0.1
     i=$((i+1))
   done
+  sync_self_bypass
   block_tun_ipv6
   pin_uplink
   sync_tether
+  sync_netprobe "$(default_uplink_iface)" "" ""
   start_netwatch
   echo started
   return 0
@@ -739,8 +926,10 @@ case "$1" in
   sync_tether) sync_tether; echo synced ;;
   restart_netwatch)
     if is_running; then
+      sync_self_bypass
       sync_ipv6
       sync_tether
+      sync_netprobe "$(default_uplink_iface)" "" ""
       start_netwatch
       echo restarted
     else
