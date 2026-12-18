@@ -87,22 +87,7 @@ jobs:
           TAG="${GITHUB_REF_NAME:-dev}"
           cp "$APK" "TunClash-${TAG}.apk"
           (cd module && zip -qr "../TunClash-Module-${TAG}.zip" .)
-          sha256sum "TunClash-${TAG}.apk" "TunClash-Module-${TAG}.zip" > "TunClash-${TAG}.sha256"
-          python3 - "$TAG" <<'PY'
-          import json, os, re, sys
-          tag = sys.argv[1]
-          repo = os.environ["GITHUB_REPOSITORY"]
-          prop = open("module/module.prop").read()
-          vc = int(re.search(r"versionCode=(\d+)", prop).group(1))
-          data = {
-              "version": tag,
-              "versionCode": vc,
-              "zipUrl": f"https://github.com/{repo}/releases/download/{tag}/TunClash-Module-{tag}.zip",
-              "changelog": f"https://raw.githubusercontent.com/{repo}/main/CHANGELOG.md",
-          }
-          json.dump(data, open("update.json", "w"), ensure_ascii=False, indent=2)
-          PY
-          ls -lh TunClash-* update.json
+          ls -lh TunClash-*
 
       - name: Extract release notes
         run: |
@@ -123,5 +108,3 @@ jobs:
           files: |
             TunClash-*.apk
             TunClash-Module-*.zip
-            TunClash-*.sha256
-            update.json
