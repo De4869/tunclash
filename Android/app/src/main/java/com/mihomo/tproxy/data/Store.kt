@@ -52,6 +52,8 @@ class Store(ctx: Context) {
                     } ?: emptySet(),
                     adBlock = j.optBoolean("adBlock", false),
                     adUpdateHours = j.optInt("adUpdateHours", 24),
+                    subUpdateHours = j.optInt("subUpdateHours", 24).let { if (it <= 0) 0 else it.coerceIn(1, 168) },
+                    autoFailover = j.optBoolean("autoFailover", true),
                     mergeFilter = j.optString("mergeFilter", ""),
                     skipTlsVerify = j.optBoolean("skipTlsVerify", false),
                     notifyNetworkSwitch = j.optBoolean("notifyNetworkSwitch", true),
@@ -94,6 +96,8 @@ class Store(ctx: Context) {
                 j.put("perAppPackages", JSONArray(normalized.perAppPackages.toList()))
                 j.put("adBlock", normalized.adBlock)
                 j.put("adUpdateHours", normalized.adUpdateHours)
+                j.put("subUpdateHours", normalized.subUpdateHours)
+                j.put("autoFailover", normalized.autoFailover)
                 j.put("mergeFilter", normalized.mergeFilter)
                 j.put("skipTlsVerify", normalized.skipTlsVerify)
                 j.put("notifyNetworkSwitch", normalized.notifyNetworkSwitch)

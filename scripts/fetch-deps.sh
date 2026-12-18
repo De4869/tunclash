@@ -4,7 +4,7 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-VERSION="${1:-v1.19.32}"
+VERSION="${1:-v1.19.35}"
 MIRROR="${MIRROR:-https://gh-proxy.com/}"
 
 echo "==> mihomo ${VERSION}"

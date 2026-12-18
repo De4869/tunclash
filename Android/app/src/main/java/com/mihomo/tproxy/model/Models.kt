@@ -45,6 +45,8 @@ data class ProxySettings(
     val adBlock: Boolean = false,
     val adSources: List<RuleSource> = emptyList(),
     val adUpdateHours: Int = 24,   // 在线规则自动更新间隔（小时）
+    val subUpdateHours: Int = 24,  // 订阅定时自动更新间隔（小时，0=关闭）
+    val autoFailover: Boolean = true, // 节点异常自动切换（含全节点失效联动拉订阅）
     val mergeFilter: String = "",  // 聚合时排除包含这些关键词的节点，逗号分隔
     val skipTlsVerify: Boolean = false, // 订阅/规则下载跳过 TLS 证书校验（自签名、内网）
     val notifyNetworkSwitch: Boolean = true, // 后台切换 Wi-Fi / 蜂窝网络时展示 4 秒自动消失通知

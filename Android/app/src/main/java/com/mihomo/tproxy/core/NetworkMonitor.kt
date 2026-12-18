@@ -157,6 +157,7 @@ class NetworkSwitchDebouncer(
  */
 object NetworkRecovery {
 
+    const val SELF_ROUTING_MARK = 16777216
     private val AUTO_GROUP_TYPES = setOf("URLTest", "Fallback", "LoadBalance")
     private val STATEFUL_TRANSPORT_TYPES = setOf(
         "hysteria2", "hysteria", "tuic", "anytls", "wireguard", "ssh"
@@ -192,18 +193,25 @@ object NetworkRecovery {
         softReloadPath: String = "",
         forceSameInterface: Boolean = false,
         lastHandledToken: String? = null,
-        uplinkToken: String = ""
+        uplinkToken: String = "",
+        markRouting: Boolean = false
     ): NetworkRecoveryResult = coroutineScope {
         val t0 = System.nanoTime()
-        // If root-side ctl.sh netwatch already rebound Mihomo to this exact uplink (interface + IP)
-        // while the app was backgrounded/frozen, skip duplicate drops. Never skip when the IP changed
-        // on the same interface (e.g. Wi-Fi A -> Wi-Fi B) or after a link drop.
+        // If root-side ctl.sh netwatch already recovered this exact uplink (interface + IP)
+        // while the app was backgrounded/frozen, skip duplicate drops. Never skip when the IP
+        // changed on the same interface (e.g. Wi-Fi A -> Wi-Fi B) or after a link drop.
         val physical = isPhysicalUplink(interfaceName)
         val liveCfg = api.configs()
+        val liveIface = liveCfg?.optString("interface-name").orEmpty()
+        val effectiveMark = markRouting && liveCfg?.optInt("routing-mark", 0) == SELF_ROUTING_MARK
         if (physical && !forceSameInterface) {
-            val liveIface = liveCfg?.optString("interface-name").orEmpty()
-            val tokenMatches = lastHandledToken == null || uplinkToken.isBlank() || lastHandledToken == uplinkToken
-            if (liveIface == interfaceName && tokenMatches) {
+            val ifaceReady = if (effectiveMark) liveIface.isEmpty() else liveIface == interfaceName
+            val tokenMatches = if (effectiveMark) {
+                lastHandledToken != null && uplinkToken.isNotBlank() && lastHandledToken == uplinkToken
+            } else {
+                lastHandledToken == null || uplinkToken.isBlank() || lastHandledToken == uplinkToken
+            }
+            if (ifaceReady && tokenMatches) {
                 val elapsedMs = ((System.nanoTime() - t0) / 1_000_000L).coerceAtLeast(1L)
                 return@coroutineScope NetworkRecoveryResult(
                     transportLabel = transportLabel,
@@ -230,12 +238,13 @@ object NetworkRecovery {
                 api.setMode(liveMode)
             }
         }
-        // Android Netd flips ip rule 31000 without always waking sing-tun's netlink monitor
-        // (which can stall on the dead interface for 30s). Rebind Mihomo's outbound interface first.
-        val rebound = if (physical) {
-            api.setInterfaceName(interfaceName)
-        } else {
-            false
+        // Under mark-based routing (routing-mark 16777216 + kernel pref 8920 -> Android Netd
+        // pref 31000/22000), leave interface-name empty so outbound dials follow default-route
+        // transitions in 0ms. On fallback ROMs without mark routing, pin the physical uplink.
+        val rebound = when {
+            effectiveMark -> liveIface.isEmpty() || api.setInterfaceName("")
+            physical -> api.setInterfaceName(interfaceName)
+            else -> false
         }
         val closed = api.closeAllConnections()
         val flushed = api.flushDnsCache()

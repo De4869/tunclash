@@ -294,7 +294,7 @@ fun AdSourcesDialog(settings: ProxySettings, vm: SettingsViewModel, onDismiss: (
                                 color = cs.primary
                             )
                             Text(
-                                "开源 Root 模块（by lihenggui），兼容共存 · GitHub",
+                                "开源 Root 模块（by lihenggui），建议自选应用或排除微信/抖音/TunClash · GitHub",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = cs.onSurfaceVariant
                             )

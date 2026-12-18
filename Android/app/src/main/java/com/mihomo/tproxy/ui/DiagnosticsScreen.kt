@@ -138,10 +138,11 @@ fun DiagnosticsScreen(vm: SettingsViewModel, onBack: () -> Unit) {
                     )
                     Spacer(Modifier.height(6.dp))
                     Text(
-                        "· 「内核绑定网卡」为空或与 Android 当前网络不一致时，代理会自动重绑，若持续不一致请重启内核\n" +
+                        "· 「内核出站路由」正常为「标记跟随系统默认路由（零延迟）」，极少数旧系统会自动回退显式绑定网卡\n" +
+                            "· 「TUN 协议栈」推荐使用 Mixed（兼顾 TCP 速度与 UDP 稳定性）或 gVisor（兼容性最强）\n" +
                             "· 「热点 / USB 共享」会在开启热点或 USB 共享后约 1 秒内自动识别活动网卡并应用所选策略\n" +
-                            "· 「策略规则数 / 路由数」长期不为 0（内核已停止）说明有残留，重启内核或运行 ctl.sh cleanup\n" +
-                            "· 「其它 TUN 设备」非空时，多个透明代理可能互相抢路由；若仅检测到 ADBlocker 模块可正常共存\n" +
+                            "· 「策略规则数 / 路由数」在内核已停止时仍不为 0 说明有残留，重启内核或运行 ctl.sh cleanup\n" +
+                            "· 与 ADBlocker 共存时，建议在 ADBlocker 中设为「仅自选应用」或排除微信、抖音与 TunClash，避免证书校验拦截导致图片加载失败\n" +
                             "· 点右上角复制可把这份报告（不含订阅与节点凭据）发给开发者",
                         style = MaterialTheme.typography.bodySmall,
                         color = cs.onSurfaceVariant

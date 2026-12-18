@@ -173,9 +173,8 @@ fun SettingsScreen(
 
         SettingsCategoryCard(
             title = "代理与分流",
-            summary = "${modeLabel(s.mode)} · ${ruleLabel(s.rulePreset)} · " +
-                if (!s.perAppEnabled) "分应用关"
-                else (if (s.perAppWhitelist) "白名单 ${s.perAppPackages.size}" else "黑名单 ${s.perAppPackages.size}"),
+            summary = "${modeLabel(s.mode)} · ${if (s.autoFailover) "节点自切开" else "节点自切关"} · " +
+                if (s.subUpdateHours > 0) "订阅每${s.subUpdateHours}h更新" else "订阅手动更新",
             icon = Icons.Rounded.Route,
             onClick = { onOpenGroup("proxy") }
         )
@@ -320,7 +319,7 @@ fun SettingsCategoryScreen(
 
     val (pageTitle, pageSub) = when (group) {
         "core" -> "内核与运维" to "内核状态 · 诊断 · 后台保活"
-        "proxy" -> "代理与分流" to "默认模式 · 规则 · 节点过滤 · 分应用"
+        "proxy" -> "代理与分流" to "模式 · 规则 · 自动更新 · 节点自切 · 分应用"
         "network" -> "网络与提醒" to "切网提醒 · 共享 · DNS · 隧道"
         "automation" -> "广告与场景" to "广告拦截 · Wi-Fi 策略 · 外部控制"
         "appearance" -> "外观与显示" to "深浅外观 · 动态取色"
@@ -511,6 +510,29 @@ fun SettingsCategoryScreen(
                         onClick = onOpenRules
                     )
                     ExpressiveListItem(
+                        title = "节点异常自动切换",
+                        subtitle = if (s.autoFailover) {
+                            "已开启 · 节点连续异常时自动优选同地区节点，全失效自动更新订阅"
+                        } else {
+                            "已关闭 · 仅手动切换或依赖策略组自带测速"
+                        },
+                        leadingIcon = Icons.Rounded.AutoAwesome,
+                        position = ExpressiveItemPosition.MIDDLE,
+                        trailing = {
+                            ExpressiveSwitch(
+                                checked = s.autoFailover,
+                                onCheckedChange = { vm.setAutoFailover(it) }
+                            )
+                        }
+                    )
+                    ExpressiveListItem(
+                        title = "订阅定时自动更新",
+                        subtitle = subUpdateLabel(s.subUpdateHours),
+                        leadingIcon = Icons.Rounded.Update,
+                        position = ExpressiveItemPosition.MIDDLE,
+                        onClick = { dialog = "subint" }
+                    )
+                    ExpressiveListItem(
                         title = "聚合节点过滤",
                         subtitle = if (s.mergeFilter.isBlank()) "不过滤（整合全部节点）" else "排除：${s.mergeFilter}",
                         leadingIcon = Icons.Rounded.FilterAlt,
@@ -686,7 +708,7 @@ fun SettingsCategoryScreen(
                         )
                         ExpressiveListItem(
                             title = "深度去广告推荐 · ADBlocker",
-                            subtitle = "github.com/lihenggui/ADBlocker · 开源 Root 模块，可共存",
+                            subtitle = "github.com/lihenggui/ADBlocker · 兼容共存，建议自选应用或排除微信/抖音/TunClash",
                             position = ExpressiveItemPosition.MIDDLE,
                             onClick = { runCatching { uriHandler.openUri("https://github.com/lihenggui/ADBlocker") } }
                         )
@@ -1056,6 +1078,18 @@ fun SettingsCategoryScreen(
             { dialog = null }
         ) { vm.applySettings(s.copy(adUpdateHours = it.toIntOrNull() ?: 24)) }
 
+        "subint" -> ChoiceDialog(
+            "订阅定时自动更新",
+            listOf(
+                "0" to "关闭（仅手动更新）",
+                "12" to "每 12 小时",
+                "24" to "每 24 小时（推荐）",
+                "72" to "每 72 小时"
+            ),
+            s.subUpdateHours.toString(),
+            { dialog = null }
+        ) { vm.setSubUpdateHours(it.toIntOrNull() ?: 24) }
+
         "dns" -> ChoiceDialog(
             "DNS 服务器",
             listOf(
@@ -1081,9 +1115,9 @@ fun SettingsCategoryScreen(
         "stack" -> ChoiceDialog(
             "TUN 协议栈",
             listOf(
-                "mixed" to "Mixed（推荐）",
-                "gvisor" to "gVisor（兼容性最好）",
-                "system" to "System（性能最好）"
+                "mixed" to "Mixed（推荐 · 兼顾 TCP 速度与 UDP 稳定）",
+                "gvisor" to "gVisor（兼容性最强 · 纯用户态）",
+                "system" to "System（进阶选项 · 部分机型 UDP 易抖动）"
             ),
             s.tunStack,
             { dialog = null }
@@ -1218,6 +1252,12 @@ private fun ruleLabel(r: String) = when (r) {
     "global" -> "全局代理"
     "direct" -> "全局直连"
     else -> "智能分流"
+}
+
+private fun subUpdateLabel(hours: Int) = when {
+    hours <= 0 -> "已关闭（仅手动更新）"
+    hours == 24 -> "每 24 小时（推荐 · 仅联网静默更新）"
+    else -> "每 $hours 小时 · 仅联网静默更新"
 }
 
 private fun dnsLabel(d: String) = when (d) {

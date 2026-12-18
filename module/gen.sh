@@ -66,7 +66,7 @@ function qv(line, key,   i, s, j) {
 /^[ \t]*- \{/ {
   line = $0; sub(/^[ \t]+/, "", line)
   n = qv(line, "name")
-  if (n ~ /剩余流量|套餐|到期|过期|已用流量|重置|官网|订阅|客服|试用/) next
+  if (n ~ /剩余流量|距离下次|套餐|到期|过期|已用流量|重置|官网|网址|建议每日|更新订阅|有超时|订阅|客服|试用|失联|公告|教程/) next
   # mihomo requires unique proxy names inside one provider, so de-duplicate by name
   k = n
   if (k in seen) next
@@ -245,6 +245,15 @@ USECSV=$(echo $USED | tr ' ' ',')
     done
     echo "rules:"
     echo "  - IP-CIDR6,::/0,REJECT"
+    echo "  - DOMAIN-SUFFIX,lan,DIRECT"
+    echo "  - DOMAIN-SUFFIX,local,DIRECT"
+    echo "  - IP-CIDR,127.0.0.0/8,DIRECT,no-resolve"
+    echo "  - IP-CIDR,10.0.0.0/8,DIRECT,no-resolve"
+    echo "  - IP-CIDR,172.16.0.0/12,DIRECT,no-resolve"
+    echo "  - IP-CIDR,192.168.0.0/16,DIRECT,no-resolve"
+    echo "  - IP-CIDR,100.64.0.0/10,DIRECT,no-resolve"
+    echo "  - IP-CIDR,169.254.0.0/16,DIRECT,no-resolve"
+    echo "  - IP-CIDR,224.0.0.0/4,DIRECT,no-resolve"
     echo "  - DOMAIN-SUFFIX,xn--ngstr-lra8j.com,🚀 节点选择"
     echo "  - DOMAIN-SUFFIX,gvt1.com,🚀 节点选择"
     echo "  - DOMAIN-SUFFIX,gvt2.com,🚀 节点选择"

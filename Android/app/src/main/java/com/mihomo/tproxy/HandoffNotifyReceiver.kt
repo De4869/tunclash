@@ -13,10 +13,32 @@ import java.util.concurrent.atomic.AtomicBoolean
  */
 class HandoffNotifyReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
+        val appCtx = context.applicationContext
+        val action = intent.getStringExtra(EXTRA_ACTION)?.trim().orEmpty()
+        if (action == ACTION_FAILOVER) {
+            val pending = goAsync()
+            val finished = AtomicBoolean(false)
+            val finishOnce = {
+                if (finished.compareAndSet(false, true)) {
+                    runCatching { pending.finish() }
+                }
+            }
+            // Hard cap under Android's BroadcastReceiver ANR window; heavy subscription refreshes
+            // are always handed off to SubAutoUpdateJobService rather than blocking here.
+            Handler(Looper.getMainLooper()).postDelayed(finishOnce, 8500L)
+            Thread {
+                try {
+                    appCtx.appContainer.coreRepo.handleNodeFailoverBlocking()
+                } finally {
+                    finishOnce()
+                }
+            }.apply { isDaemon = true; start() }
+            return
+        }
+
         val msg = intent.getStringExtra(EXTRA_MESSAGE)?.trim().orEmpty()
         if (msg.isBlank()) return
         val critical = intent.getBooleanExtra(EXTRA_CRITICAL, false)
-        val appCtx = context.applicationContext
         val settings = runCatching { appCtx.appContainer.settingsRepo.settings.value }.getOrNull()
         val enabled = (settings?.notifyNetworkSwitch ?: true) || (settings?.overlayNetworkSwitch ?: false)
 
@@ -58,5 +80,7 @@ class HandoffNotifyReceiver : BroadcastReceiver() {
     companion object {
         const val EXTRA_MESSAGE = "message"
         const val EXTRA_CRITICAL = "critical"
+        const val EXTRA_ACTION = "action"
+        const val ACTION_FAILOVER = "failover"
     }
 }

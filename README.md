@@ -32,10 +32,10 @@
 |---|---|
 | **mihomo 内核** | arm64 内核随构建拉取最新 release（当前 v1.19.x），支持 VMess / VLESS / Trojan / SS / Hysteria2 / TUIC / AnyTLS / WireGuard 等主流协议，可在 App 或 WebUI 内一键在线升级并支持失败自动回滚 |
 | **无 VPN 槽位** | 直接通过 `/dev/net/tun` + Linux 策略路由（table 2022）接管流量，不创建 `VpnService`，不显示系统 VPN 图标 |
-| **切网无感恢复** | 后台 `netwatch` 守护与 App `NetworkCallback` 双向联动：Wi-Fi ⇄ 移动数据 / 5G 切换时自动重绑内核出站网卡、清理旧连接，并在使用 Hysteria2 / TUIC / AnyTLS / WireGuard / SSH 等有状态协议时定向触发软重载；同时放行系统备选网卡连通性探测，支持 Android 16+ 原生灵动岛 / 实时胶囊（澎湃超级岛、ColorOS 流体云等）与旧版跨应用悬浮胶囊，避免切网假在线、断流与 VoLTE/IMS 网卡劫持 |
-| **订阅导入** | 支持 Clash 订阅链接（http / https，自动识别 YAML / base64 分享链接）、多行粘贴节点链接、本地 YAML；支持自签名 / 内网 HTTPS 证书跳过校验；下载与生成配置前均经 `mihomo -t` 预校验，防止异常配置弄挂代理 |
+| **切网无感恢复** | 优先采用零延迟标记出站路由（`routing-mark` + `pref 8920` 跳过代理表直达系统默认路由，特殊 ROM 自动回退显式绑定网卡），搭配 `netwatch` 与 `NetworkCallback` 双向联动：Wi-Fi ⇄ 5G / 基站切换瞬间零延迟跟随新网卡并清理旧连接，有状态协议（Hysteria2 / TUIC / AnyTLS / WireGuard / SSH）定向软重载；同时放行系统备选网卡连通性探测，支持 Android 16+ 原生灵动岛 / 实时胶囊（澎湃超级岛、ColorOS 流体云等）与旧版跨应用悬浮胶囊 |
+| **订阅导入与定时更新** | 支持 Clash 订阅链接（http / https，自动识别 YAML / base64 分享链接）、多行粘贴节点链接、本地 YAML；支持自签名 / 内网 HTTPS 证书跳过校验；内置原生 `JobScheduler` 定时静默更新订阅（默认每 24 小时，内容未变不热重载不断流，重启续期），下载与生成配置前均经 `mihomo -t` 预校验，防止异常配置弄挂代理 |
 | **节点整合** | 多个订阅一键合并，按 `类型+服务器+端口+凭据` 去重、重名自动消歧，自动按地区分组（港/台/日/新/美…）；支持关键词过滤（内置过滤「剩余流量 / 官网 / 试用」等非节点条目预设） |
-| **自动选优** | 并发逐个测试叶子节点延迟（可取消、带实时进度），兼容第三方自定义主策略组名；同时提供 ♻️自动选择 / 🔯故障转移 / ⚖️负载均衡 策略组 |
+| **自动选优与异常自切** | 并发逐个测试叶子节点延迟（可取消、带实时进度），兼容第三方自定义主策略组名；提供 ♻️自动选择 / 🔯故障转移 / ⚖️负载均衡 策略组；内置「节点异常自动切换」，仅在检测到当前代理节点连续拨号失败且二次探测确认失效时，自动过滤信息假节点并优先切换同地区最快节点（仅断开坏节点连接，不打断国内直连），全节点失效且直连正常时自动联动拉取最新订阅 |
 | **平台检测** | 一键并行探测 Google / YouTube / ChatGPT / GitHub / Netflix / Telegram / X / Spotify / Instagram / 百度（直连），展示出口信息（支持隐私遮罩）与各平台延迟 |
 | **热点 / USB 共享** | 开启代理后自动识别手机热点、USB 与蓝牙共享网卡，默认将下挂设备流量透明接入代理（含 DNS 防污染与 IPv6 快速回退），也可在「设置 → 网络」切换为绕过直连或关闭 |
 | **在线广告规则** | 内置 `GEOSITE,category-ads-all`，支持导入任意 mihomo `rule-provider`（内置 AWAvenue 秋风 / anti-AD / ACL4SSR 预设），支持定时更新；同时兼容开源 Root 去广告模块 [ADBlocker](https://github.com/lihenggui/ADBlocker) 共存运行 |
@@ -44,7 +44,7 @@
 | **自动化** | 在设置中开启「允许外部控制」后，支持 `tunclash://start|stop|pause|resume|switch?mode=` 深链与 `com.mihomo.tproxy.action.AUTOMATION` 广播，便于 Tasker / MacroDroid 联动（默认关闭） |
 | **连接管理** | 实时连接支持全部 / 代理 / 直连切换以及按应用、UID、域名、IP、规则关键字搜索，支持单条或全部断开，展开后可一键「应用走代理」或「域名加规则」 |
 | **规则中心** | 可从「设置 → 代理 → 规则中心」或「活跃连接右上角」进入，查看最终生效规则、来源与匹配顺序，支持手动新增、置顶/置底与删除自定义规则，修改前先 `mihomo -t` 校验再热重载 |
-| **运行诊断** | 一键采集应用与内核版本、Android 当前网卡与内核绑定网卡、table 2022 策略规则数、冲突 TUN 设备、`ctl.sh` 校验值与回滚备份状态，支持一键复制不含订阅与凭据的排查报告 |
+| **运行诊断** | 一键采集应用与内核版本、Android 当前网络与内核出站路由模式、TUN 协议栈、table 2022 策略规则数、冲突 TUN 设备、`ADBlocker` 共存范围、`ctl.sh` 校验值与回滚备份状态，支持一键复制不含订阅与凭据的排查报告 |
 | **分流与业务分组** | 内置 GEOSITE / GEOIP 智能分流、全局代理、全局直连；可视化分应用黑白名单（TUN 层 `include-uid` / `exclude-uid`）；内置 AI / 流媒体 / Telegram / 游戏 / Apple / Microsoft 业务分组 |
 | **Google Play 兼容** | Play 下载 CDN（`xn--ngstr-lra8j.com` / `gvt1.com` / `gvt2.com` / `dl.google.com`）自动适配当前订阅主策略组；IPv6 关闭时 TUN 保持双栈，仅在 TUN 出口定向拒绝 IPv6，不影响电话与短信（VoLTE / IMS） |
 | **开机自启与后台保活** | 写入 `/data/adb/service.d/99-mihomo-tproxy.sh`，等待默认路由就绪后拉起内核（最多重试 3 次）；支持一键开启后台电池无限制与通知栏快捷磁贴启停 |
@@ -74,13 +74,13 @@ tunclash/
 
 | 文件 | 用途 |
 |---|---|
-| `TunClash-v1.6.7.apk` | Android 控制面板 App（内置一键安装内核与脚本） |
-| `TunClash-Module-v1.6.7.zip` | KernelSU / Magisk 模块（可选，含独立 WebUI，可脱离 App 运行） |
+| `TunClash-v1.6.8.apk` | Android 控制面板 App（内置一键安装内核与脚本） |
+| `TunClash-Module-v1.6.8.zip` | KernelSU / Magisk 模块（可选，含独立 WebUI，可脱离 App 运行） |
 
 ### 3.2 只装 App（推荐）
 
 ```bash
-adb install -r TunClash-v1.6.7.apk
+adb install -r TunClash-v1.6.8.apk
 ```
 
 1. 打开 App，在 KernelSU / Magisk 弹窗中授予 Root 权限（勾选记住）。
@@ -91,8 +91,8 @@ adb install -r TunClash-v1.6.7.apk
 ### 3.3 安装模块（可选）
 
 ```bash
-adb push TunClash-Module-v1.6.7.zip /data/local/tmp/
-adb shell su -c "ksud module install /data/local/tmp/TunClash-Module-v1.6.7.zip"
+adb push TunClash-Module-v1.6.8.zip /data/local/tmp/
+adb shell su -c "ksud module install /data/local/tmp/TunClash-Module-v1.6.8.zip"
 ```
 
 模块负责释放内核 / geo / `ctl.sh` 脚本、按 `/data/adb/mihomo_tproxy/auto_start` 开机拉起内核并提供 KernelSU WebUI；与 App 共用同一套运行时目录，状态双向同步。
@@ -132,7 +132,7 @@ App（普通 uid） ──su──▶ /data/adb/mihomo_tproxy/ctl.sh（root 守�
          │ TUN 网卡 mihomo0（198.18.0.1/30，Mixed 栈）           │
          │ auto-route：ip rule pref 9000/9001 → table 2022      │
          │ DNS：dns-hijack any:53 → fake-ip 198.18.0.0/16       │
-         │ 切网恢复：PATCH interface-name + 旧连接清理 + 软重载  │
+         │ 切网恢复：routing-mark 零延迟路由 + 旧连接清理 + 软重载 │
          └────────────────────────┬─────────────────────────────┘
                                   │ 规则（GEOSITE / GEOIP / RULE-SET）+ UID 分应用
                             代理节点 / DIRECT
@@ -141,7 +141,7 @@ App（普通 uid） ──su──▶ /data/adb/mihomo_tproxy/ctl.sh（root 守�
 核心机制：
 
 1. **不占 VPN 槽位**：root 进程直接操作 `/dev/net/tun`，mihomo 通过 sing-tun `auto-route` 在优先级 9000/9001（早于 Android 默认路由规则）插入策略路由，将新建连接导入 table 2022 → `default dev mihomo0`。
-2. **防回环、防劫持与自动重绑**：关闭内核内置 `auto-detect-interface: false` 以避免 Android VoLTE / IMS 专网网卡变动劫持出站并中断在途连接；统一由 `ctl.sh netwatch` 与 App `NetworkCallback` 监控系统默认网卡变化，启动与切网时通过 `PATCH /configs {"interface-name": "<新网卡>"}` 精准绑定默认出站网卡并清理旧连接，同时放行系统对备选网卡的连通性探测；若当前活跃节点使用 Hysteria2 / TUIC / AnyTLS / WireGuard / SSH 等有状态或 UDP 协议，额外触发定向 `PUT /configs?force=false` 软重载以重建底层传输池，避免旧网卡半开会话导致卡顿或无流量。
+2. **防回环、零延迟切网与自动兜底**：关闭内核内置 `auto-detect-interface: false` 以避免 Android VoLTE / IMS 专网网卡变动劫持出站；为内核出站打标 `routing-mark: 16777216`（`0x1000000`）并在内核策略路由表前置 `pref 8920 goto 9010`，使内核自身出站与 DNS 查询直接跳过 `table 2022`、零延迟跟随 Android Netd 实时默认网络（Android 12+ `pref 31000` / Android 8–11 `pref 22000`），彻底消除切网瞬间的 `SO_BINDTODEVICE` 失联窗口（极少数定制系统无标准 Netd 路由时自动回退显式 `interface-name` 绑定）。同时由 `ctl.sh netwatch` 与 App `NetworkCallback` 在切网后清理旧连接、放行系统备选网卡探测，并在使用 Hysteria2 / TUIC / AnyTLS / WireGuard / SSH 等有状态协议时定向触发 `PUT /configs?force=false` 软重载重建传输池。
 3. **DNS 防泄漏**：`dns-hijack: any:53` + Fake-IP，统一接管应用与 netd 发起的 DNS 查询；`direct-nameserver-follow-policy: false` 确保直连域名解析不受代理策略干扰。
 4. **安全校验与热重载**：App 合成配置与模块 `gen.sh` 均先通过 `mihomo -t` 校验配置合法性，再写入 `/data/adb/mihomo_tproxy/data/config.yaml` 并调用 `PUT /configs` 热重载，失败时自动保留原配置不中断现有代理。
 5. **异常退出兜底**：`ctl.sh` 守护内核进程退出状态，意外崩溃后自动执行策略路由与 `ip6tables` 清理，避免设备断网。
@@ -162,7 +162,7 @@ cd Android && ./gradlew assembleDebug
 ## 7. 常见问题
 
 **Q：切 Wi-Fi / 5G 后状态显示已连接，但网页转圈或没流量？**
-`v1.6.1` 已加入底层网卡变化监听与 Hysteria2 / TUIC 等有状态协议的自动软重载恢复，通常切网后几秒内会自动恢复连通。若持续不通，请进入「设置 → 诊断」核对「Android 当前网络」与「内核绑定网卡」是否一致、是否存在其它冲突 TUN 设备，或在节点页测速确认上游节点本身可用。
+`v1.6.8` 已升级为零延迟标记出站路由并配合底层切网监听与有状态协议软重载，通常切网瞬间即可恢复连通。若持续不通，请进入「设置 → 诊断」核对「内核出站路由」与「TUN 协议栈」（推荐 `Mixed`）、是否存在其它冲突 TUN 设备，或在节点页测速确认上游节点本身可用。
 
 **Q：节点列表空白或内核启动失败？**
 常见于订阅内包含非法 YAML 转义（如双引号内的 `\_`）或重名节点。TunClash 在合成配置时会统一规范节点名称与策略组引用，并在切换配置前先用 `mihomo -t` 预校验；校验不通过会保留旧配置并在界面给出报错，不会弄挂当前代理。
@@ -177,7 +177,7 @@ cd Android && ./gradlew assembleDebug
 - 自签名证书的 `https://` 订阅：可在「设置 → 网络 → 跳过订阅证书校验」或 WebUI 订阅页对应开关中开启（仅作用于订阅下载，不影响节点 TLS 校验，默认关闭）。
 
 **Q：想更彻底地拦截应用内 / 开屏广告，可以搭配 ADBlocker 吗？**
-可以。TunClash 内置广告拦截（默认关闭）负责轻量的域名级拦截；如需更深度的 HTTP/HTTPS 级应用去广告，推荐搭配开源 Root 模块 **[ADBlocker](https://github.com/lihenggui/ADBlocker)**（作者 [@lihenggui](https://github.com/lihenggui)）使用。两者机制互补、可直接共存，TunClash 已自动识别 `ADBlocker`（`abd_dns`）并在「设置 → 诊断」中展示共存状态。
+可以。TunClash 内置广告拦截（默认关闭）负责轻量的域名级拦截；如需更深度的 HTTP/HTTPS 级应用去广告，推荐搭配开源 Root 模块 **[ADBlocker](https://github.com/lihenggui/ADBlocker)**（作者 [@lihenggui](https://github.com/lihenggui)）使用。两者机制互补、可直接共存，TunClash 已自动识别 `ADBlocker`（`abd_dns`）并在「设置 → 诊断」中展示共存状态。**共存建议**：由于 ADBlocker 的 HTTPS 过滤会触发强证书校验（SSL Pinning）应用的连接拒绝，建议在 ADBlocker 中设为「仅对自选应用生效」，或在黑名单中排除微信、抖音、银行类应用及 TunClash 本身，避免图片加载失败或偶发断流。
 
 **Q：与其它 VPN / 代理 App 冲突吗？**
 本方案不占系统 VPN 槽位，但其它 VPN 开启后会抢占系统路由导致流量无法进入 `mihomo0`。使用前请关闭其它代理 / VPN 类应用。
@@ -211,9 +211,9 @@ adb shell su -c "rm -rf /data/adb/mihomo_tproxy /data/adb/service.d/99-mihomo-tp
 
 WebUI 能力：
 
-- **概览**：运行状态、上下行速率与累计流量、模式切换（规则 / 全局 / 直连）、启动 / 暂停 / 重启 / 刷新网络 / 在线更新内核
-- **节点**：策略组切换、节点搜索、按延迟排序、点选切换、整组并发测速（8 秒超时）
-- **订阅**：支持 Clash YAML 与主流分享链接订阅（`vless://` / `vmess://` / `trojan://` / `ss://` / `hysteria2://` / `tuic://` / `anytls://`），自动校验响应防止空文件或 HTML 错误页覆盖配置，支持多订阅 provider 汇总、自签名证书跳过校验、单条删除与全部更新
+- **概览**：运行状态、零延迟出站路由与 TUN 协议栈展示、上下行速率与累计流量、模式切换（规则 / 全局 / 直连）、启动 / 暂停 / 重启 / 刷新网络 / 在线更新内核，以及与 App 双向同步的**节点异常自切**、**订阅定时更新**与**热点 / USB 共享**开关
+- **节点**：策略组切换、节点搜索、按延迟排序、点选切换、整组并发测速（HTTPS 8 秒超时）
+- **订阅**：支持 Clash YAML 与主流分享链接订阅（`vless://` / `vmess://` / `trojan://` / `ss://` / `hysteria2://` / `tuic://` / `anytls://`），支持后台定时自动更新与内容未变免重载，自动校验响应防止空文件或 HTML 错误页覆盖配置，支持多订阅 provider 汇总、自签名证书跳过校验、单条删除与全部更新
 - **日志**：实时查看内核日志，每 3 秒自动刷新
 - **主题**：右上角 ☾ / ☀ 切换深色与浅色主题并持久化记忆
 
@@ -224,7 +224,7 @@ WebUI 能力：
 ├─ subs.list          # 订阅列表：名称|URL
 ├─ secret             # 外部控制 API 密钥
 ├─ gen.sh             # 从 subs.list + data/subN.yaml 生成并校验 config.yaml
-├─ ctl.sh             # 启停、状态查询、netwatch 切网恢复与路由清理
+├─ ctl.sh             # 启停、状态查询、零延迟切网守护、纯模块节点自切与定时更新
 ├─ update_core.sh     # 在线升级内核（带自动回滚）
 └─ data/subN.yaml     # 各订阅下载后的 provider 配置
 ```
@@ -236,8 +236,9 @@ WebUI 基于「网页 + Shell + REST API」，轻量且无需安装客户端；�
 | 功能 | WebUI | App |
 |---|---|---|
 | 启停 / 暂停、切模式、切节点、测速、刷新网络 | ✅ | ✅ |
-| 实时状态、上下行速率与累计流量、内核日志 | ✅ | ✅ |
-| Clash YAML / 分享链接订阅管理与内核在线更新 | ✅ | ✅ |
+| 实时状态、零延迟出站路由展示、上下行速率与累计流量、内核日志 | ✅ | ✅ |
+| Clash YAML / 分享链接订阅管理、定时自动更新与内核在线更新 | ✅ | ✅ |
+| **热点 / USB 共享策略切换与节点异常自动切换** | ✅ | ✅ |
 | **多订阅聚合去重与地区自动分组** | ❌（按 provider 汇总） | ✅ |
 | **可视化分应用黑白名单（UID 级）** | ❌ | ✅ |
 | **在线广告规则源管理（条数 / 更新时间 / 定时更新）** | ❌ | ✅ |

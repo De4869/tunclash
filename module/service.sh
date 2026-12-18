@@ -6,7 +6,7 @@ sleep 20
 if [ -f /data/adb/mihomo_tproxy/auto_start ]; then
   n=0
   while [ $n -lt 30 ]; do
-    if ip rule show 2>/dev/null | grep -q '^31000:.*lookup'; then break; fi
+    if ip rule show 2>/dev/null | grep -Eq '^(31000|22000):.*lookup'; then break; fi
     sleep 3
     n=$((n+1))
   done

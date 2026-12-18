@@ -15,6 +15,7 @@ START_CFG=$DIR/data/.start.yaml
 RELOAD_CFG=$DIR/data/.reload.yaml
 TETHER_MODE_FILE=$DIR/tether_mode
 SELF_MARK=0x1000000
+SELF_MARK_DEC=16777216
 TUN=mihomo0
 
 is_running() {
@@ -66,18 +67,73 @@ cleanup_rules() {
 }
 
 # Kernel-level anti-loopback shield for mihomo's own sockets (routing-mark: 16777216 = 0x1000000).
-# Ensures mihomo's outbound dials and DNS queries skip table 2022 even if interface-name is empty
-# during cold boot or airplane mode, preventing loopback storms and Fake-IP self-poisoning.
+# Ensures mihomo's outbound dials and DNS queries skip table 2022 even without SO_BINDTODEVICE,
+# allowing zero-millisecond kernel default-route following (pref 8920 -> Android Netd pref 31000/22000)
+# and preventing loopback storms / Fake-IP self-poisoning during offline or airplane mode.
 sync_self_bypass() {
-  while ip rule del pref 8920 2>/dev/null; do :; done
-  while ip -6 rule del pref 8920 2>/dev/null; do :; done
-  is_running || return 0
-  if ip rule show 2>/dev/null | grep -q '^9010:'; then
-    ip rule add pref 8920 fwmark "$SELF_MARK/$SELF_MARK" goto 9010 2>/dev/null
+  is_running || {
+    while ip rule del pref 8920 2>/dev/null; do :; done
+    while ip -6 rule del pref 8920 2>/dev/null; do :; done
+    return 0
+  }
+  sb_r4="$(ip rule show 2>/dev/null)"
+  if printf '%s\n' "$sb_r4" | grep -q '^9010:'; then
+    if ! printf '%s\n' "$sb_r4" | grep -q '^8920:'; then
+      ip rule add pref 8920 fwmark "$SELF_MARK/$SELF_MARK" goto 9010 2>/dev/null
+    fi
+  else
+    while ip rule del pref 8920 2>/dev/null; do :; done
   fi
-  if ip -6 rule show 2>/dev/null | grep -q '^9010:'; then
-    ip -6 rule add pref 8920 fwmark "$SELF_MARK/$SELF_MARK" goto 9010 2>/dev/null
+  sb_r6="$(ip -6 rule show 2>/dev/null)"
+  if printf '%s\n' "$sb_r6" | grep -q '^9010:'; then
+    if ! printf '%s\n' "$sb_r6" | grep -q '^8920:'; then
+      ip -6 rule add pref 8920 fwmark "$SELF_MARK/$SELF_MARK" goto 9010 2>/dev/null
+    fi
+  else
+    while ip -6 rule del pref 8920 2>/dev/null; do :; done
   fi
+  return 0
+}
+
+has_self_bypass() {
+  hb_r4="$1"
+  hb_r6="$2"
+  [ -n "$hb_r4" ] || hb_r4="$(ip rule show 2>/dev/null)"
+  printf '%s\n' "$hb_r4" | grep -q '^8920:' || return 1
+  if [ -n "$hb_r6" ]; then
+    if printf '%s\n' "$hb_r6" | grep -q '^9010:'; then
+      printf '%s\n' "$hb_r6" | grep -q '^8920:' || return 1
+    fi
+  fi
+  return 0
+}
+
+has_kernel_default_routing() {
+  kd_r4="$1"
+  kd_r6="$2"
+  if printf '%s\n%s\n' "$kd_r4" "$kd_r6" | grep -Eq '^(31000|22000):.*fwmark 0x0/0xffff.*lookup'; then
+    return 0
+  fi
+  if ip -4 route show table main 2>/dev/null | grep -q '^default '; then
+    return 0
+  fi
+  if ip -6 route show table main 2>/dev/null | grep -q '^default '; then
+    return 0
+  fi
+  return 1
+}
+
+# True when mihomo carries routing-mark 16777216, kernel pref 8920 bypass is installed,
+# and Android Netd (pref 31000 on Android 12+, pref 22000 on Android 8-11) or main default
+# routing is available. In this mode interface-name stays empty so outbound sockets follow
+# kernel default-network swaps in 0ms without stale SO_BINDTODEVICE ENETUNREACH storms.
+mark_routing_ready() {
+  mr_cfg="$1"
+  mr_r4="$2"
+  mr_r6="$3"
+  printf '%s' "$mr_cfg" | grep -Eq "\"routing-mark\":[[:space:]]*$SELF_MARK_DEC([^0-9]|$)" || return 1
+  has_self_bypass "$mr_r4" "$mr_r6" || return 1
+  has_kernel_default_routing "$mr_r4" "$mr_r6" || return 1
   return 0
 }
 
@@ -576,10 +632,17 @@ notify_handoff() {
   fi
 }
 
-# Soft reload using a temporary YAML with interface-name pre-pinned so PUT /configs
-# never resets interface-name to empty and triggers auto-detect-interface failures.
+# Soft reload to recreate stateful QUIC/UDP outbound pools on network change.
+# When mark-based routing is active (use_mark=1), reload $CFG directly (empty interface-name)
+# and verify pref 8920 afterwards; on fallback ROMs without mark routing, pre-pin interface-name.
 soft_reload_with_uplink() {
   up_if="$1"
+  use_mark="${2:-0}"
+  if [ "$use_mark" -eq 1 ]; then
+    raw_http PUT "/configs?force=false" "{\"path\":\"$CFG\"}" >/dev/null
+    sync_self_bypass
+    return 0
+  fi
   if is_valid_uplink_name "$up_if"; then
     mkdir -p "$DIR/data" 2>/dev/null
     {
@@ -590,10 +653,12 @@ soft_reload_with_uplink() {
       chmod 644 "$RELOAD_CFG" 2>/dev/null
       raw_http PUT "/configs?force=false" "{\"path\":\"$RELOAD_CFG\"}" >/dev/null
       rm -f "$RELOAD_CFG"
+      sync_self_bypass
       return 0
     fi
   fi
   raw_http PUT "/configs?force=false" "{\"path\":\"$CFG\"}" >/dev/null
+  sync_self_bypass
 }
 
 # Return 0 if the active outbound leaf uses a stateful QUIC/UDP pool (Hysteria2/TUIC/
@@ -633,34 +698,162 @@ rebind_uplink() {
   cur_ip="$2"
   live_cfg="$3"
   reason="$4"
+  use_mark="${5:-0}"
   is_valid_uplink_name "$cur_if" || return 1
   [ -n "$cur_ip" ] || return 1
   live_mode="$(printf '%s' "$live_cfg" | sed -n 's/.*"mode":"\([^"]*\)".*/\1/p')"
+  live_if="$(printf '%s' "$live_cfg" | sed -n 's/.*"interface-name":"\([^"]*\)".*/\1/p')"
+  did_reload=0
   # Reset persistent QUIC/UDP outbound pools (Hysteria2/TUIC/AnyTLS/WireGuard) only when
   # the currently selected leaf proxy actually uses one; plain TCP/VLESS skips full reload.
   if [ "$live_mode" != "direct" ] && grep -qiE 'type:[[:space:]]*(hysteria2?|tuic|anytls|wireguard)' "$CFG" 2>/dev/null; then
     active_leaf_is_stateful
     sf=$?
     if [ "$sf" -eq 0 ] || { [ "$sf" -eq 2 ] && [ "$reason" = "handoff" ]; }; then
-      soft_reload_with_uplink "$cur_if"
+      soft_reload_with_uplink "$cur_if" "$use_mark"
+      did_reload=1
     fi
   fi
-  case "$live_mode" in
-    rule|global|direct)
-      raw_http PATCH /configs "{\"interface-name\":\"$cur_if\",\"mode\":\"$live_mode\"}" >/dev/null
-      ;;
-    *)
-      raw_http PATCH /configs "{\"interface-name\":\"$cur_if\"}" >/dev/null
-      ;;
-  esac
+  if [ "$use_mark" -eq 1 ]; then
+    if [ -n "$live_if" ] || [ "$did_reload" -eq 1 ]; then
+      case "$live_mode" in
+        rule|global|direct)
+          raw_http PATCH /configs "{\"interface-name\":\"\",\"mode\":\"$live_mode\"}" >/dev/null
+          ;;
+        *)
+          raw_http PATCH /configs '{"interface-name":""}' >/dev/null
+          ;;
+      esac
+    fi
+  else
+    case "$live_mode" in
+      rule|global|direct)
+        raw_http PATCH /configs "{\"interface-name\":\"$cur_if\",\"mode\":\"$live_mode\"}" >/dev/null
+        ;;
+      *)
+        raw_http PATCH /configs "{\"interface-name\":\"$cur_if\"}" >/dev/null
+        ;;
+    esac
+  fi
   raw_http DELETE /connections "" >/dev/null
   raw_http POST /cache/dns/flush "" >/dev/null
   printf '%s' "${cur_if}|${cur_ip}" > "$LAST_UPLINK_FILE" 2>/dev/null
-  if [ "$reason" = "self-heal" ]; then
-    echo "level=info msg=\"[netwatch] self-healed outbound interface => $cur_if ($cur_ip), flushed stale connections & DNS\"" >> "$LOGF"
+  if [ "$use_mark" -eq 1 ]; then
+    if [ "$reason" = "self-heal" ]; then
+      echo "level=info msg=\"[netwatch] self-healed to mark-based routing (current=$cur_if $cur_ip), flushed stale connections & DNS\"" >> "$LOGF"
+    else
+      echo "level=info msg=\"[netwatch] handoff recovered on $cur_if ($cur_ip) via mark-based routing, flushed stale connections & DNS\"" >> "$LOGF"
+      notify_handoff "$cur_if"
+    fi
   else
-    echo "level=info msg=\"[netwatch] rebound outbound interface => $cur_if ($cur_ip), flushed stale connections & DNS\"" >> "$LOGF"
-    notify_handoff "$cur_if"
+    if [ "$reason" = "self-heal" ]; then
+      echo "level=info msg=\"[netwatch] self-healed outbound interface => $cur_if ($cur_ip), flushed stale connections & DNS\"" >> "$LOGF"
+    else
+      echo "level=info msg=\"[netwatch] rebound outbound interface => $cur_if ($cur_ip), flushed stale connections & DNS\"" >> "$LOGF"
+      notify_handoff "$cur_if"
+    fi
+  fi
+  return 0
+}
+
+# ---------- standalone module failover & scheduled sub auto-update ----------
+sub_update_hours() {
+  h=$(cat "$DIR/sub_update_hours" 2>/dev/null | tr -d '\r\n ')
+  case "$h" in
+    ''|*[!0-9]*) echo "24" ;;
+    *)
+      if [ "$h" -le 0 ]; then echo "0"
+      elif [ "$h" -gt 168 ]; then echo "168"
+      else echo "$h"; fi
+      ;;
+  esac
+}
+
+update_subs_standalone() {
+  [ -s "$DIR/subs.list" ] || return 1
+  command -v curl >/dev/null 2>&1 || return 1
+  mkdir -p "$DIR/data" "$DIR/run" 2>/dev/null
+  old_hash=$(sha256sum "$CFG" 2>/dev/null | cut -d' ' -f1)
+  k=""
+  [ -f "$DIR/skip_tls" ] && k="-k"
+  idx=0
+  ok=0
+  while IFS='|' read -r sname surl; do
+    [ -z "$sname" ] && continue
+    case "$surl" in
+      http://*|https://*)
+        tmp="$DIR/data/sub${idx}.tmp"
+        dst="$DIR/data/sub${idx}.yaml"
+        rm -f "$tmp"
+        if curl -fsSL $k --max-time 35 -o "$tmp" "$surl" 2>/dev/null &&
+          [ -s "$tmp" ] &&
+          ! head -c 256 "$tmp" 2>/dev/null | tr -d ' \t\r\n' | grep -q '^<'; then
+          mv -f "$tmp" "$dst"
+          rm -f "$DIR/data/p${idx}.yaml" 2>/dev/null
+          ok=$((ok+1))
+        else
+          rm -f "$tmp"
+        fi
+        ;;
+    esac
+    idx=$((idx+1))
+  done < "$DIR/subs.list"
+  touch "$DIR/run/last_sub_update" 2>/dev/null
+  [ "$ok" -gt 0 ] || return 1
+  if sh "$DIR/gen.sh" >/dev/null 2>&1; then
+    new_hash=$(sha256sum "$CFG" 2>/dev/null | cut -d' ' -f1)
+    if is_running && [ "$old_hash" != "$new_hash" ]; then
+      raw_http PUT "/configs?force=true" "{\"path\":\"$CFG\"}" >/dev/null
+      sync_self_bypass
+      sync_ipv6
+      pin_uplink
+      sync_tether
+      echo "level=info msg=\"[netwatch] standalone auto-updated $ok subscription(s) and hot-reloaded config\"" >> "$LOGF"
+    else
+      echo "level=info msg=\"[netwatch] standalone auto-updated $ok subscription(s) (no config diff, reload skipped)\"" >> "$LOGF"
+    fi
+    return 0
+  fi
+  echo "level=warning msg=\"[netwatch] standalone subscription validation failed; kept existing config\"" >> "$LOGF"
+  return 1
+}
+
+standalone_failover() {
+  is_running || return 0
+  live_cfg="$(raw_http GET /configs "")"
+  case "$live_cfg" in *'"mode":"direct"'*) return 0 ;; esac
+  # Default module selector group: 🚀 节点选择
+  grp_enc="%F0%9F%9A%80%20%E8%8A%82%E7%82%B9%E9%80%89%E6%8B%A9"
+  auto_enc="%E2%99%BB%EF%B8%8F%20%E8%87%AA%E5%8A%A8%E9%80%89%E6%8B%A9"
+  # Re-probe auto group first, then test main group and pick the fastest healthy non-info node.
+  raw_http GET "/group/$auto_enc/delay?timeout=3000&url=https%3A%2F%2Fwww.gstatic.com%2Fgenerate_204" "" >/dev/null
+  delays="$(raw_http GET "/group/$grp_enc/delay?timeout=3500&url=https%3A%2F%2Fwww.gstatic.com%2Fgenerate_204" "")"
+  best_line="$(printf '%s' "$delays" |
+    tr '{},' '\n' |
+    sed -n 's/^"\(.*\)":[[:space:]]*\([1-9][0-9]*\)$/\2\t\1/p' |
+    grep -Ev '(DIRECT|REJECT|自动选择|故障转移|剩余流量|距离下次|套餐|到期|过期|重置|官网|建议每日|更新订阅|有超时|客服|失联|公告)' |
+    sort -n | head -n 1)"
+  if [ -n "$best_line" ]; then
+    best_ms="${best_line%%	*}"
+    best_node="${best_line#*	}"
+    esc_node="$(printf '%s' "$best_node" | sed 's/\\/\\\\/g; s/"/\\"/g')"
+    raw_http PUT "/proxies/$grp_enc" "{\"name\":\"$esc_node\"}" >/dev/null
+    echo "level=info msg=\"[netwatch] standalone failover switched to $best_node (${best_ms}ms)\"" >> "$LOGF"
+    return 0
+  fi
+  # All nodes timed out: verify direct connectivity before refreshing subscriptions (30m cooldown).
+  if [ -s "$DIR/subs.list" ] && command -v curl >/dev/null 2>&1; then
+    now_ts=$(date +%s 2>/dev/null)
+    last_sub_ts=$(stat -c %Y "$DIR/run/last_sub_update" 2>/dev/null)
+    case "$now_ts:$last_sub_ts" in
+      *[!0-9:]*) last_sub_ts=0 ;;
+    esac
+    if [ -n "$now_ts" ] && [ $((now_ts - ${last_sub_ts:-0})) -ge 1800 ]; then
+      if curl -fsSI --max-time 4 https://connect.rom.miui.com/generate_204 >/dev/null 2>&1; then
+        echo "level=warning msg=\"[netwatch] all nodes failed while direct internet is up; auto-updating standalone subscriptions\"" >> "$LOGF"
+        update_subs_standalone
+      fi
+    fi
   fi
   return 0
 }
@@ -689,6 +882,11 @@ netwatch_loop() {
   tick=0
   offline_ticks=0
   link_dropped=0
+  last_handoff_ts=0
+  last_failover_ts=0
+  fail_err_prev=0
+  fail_log_pos=$(wc -c < "$LOGF" 2>/dev/null | tr -d ' ')
+  case "$fail_log_pos" in ''|*[!0-9]*) fail_log_pos=0 ;; esac
   while is_running; do
     sleep 1
     # Keep core.log bounded: it is appended by mihomo for every connection, so a long
@@ -731,14 +929,22 @@ netwatch_loop() {
       if [ "$offline_ticks" -ge 3 ]; then
         link_dropped=1
       fi
-      # Never bind an empty or torn-down interface; clear any bogus live binding (e.g. "1024").
+      # Never keep a dead or bogus SO_BINDTODEVICE binding while offline: with pref 8920
+      # active, clearing interface-name avoids loopback and gives 0ms reconnect on link return.
       if [ $((tick % 5)) -eq 0 ]; then
+        [ -n "$r6" ] || r6="$(ip -6 rule show 2>/dev/null)"
+        has_self_bypass "$r4" "$r6" || { sync_self_bypass; r4="$(ip rule show 2>/dev/null)"; r6="$(ip -6 rule show 2>/dev/null)"; }
         live_cfg="$(raw_http GET /configs "")"
         if printf '%s' "$live_cfg" | grep -q '"interface-name":'; then
           live_if="$(printf '%s' "$live_cfg" | sed -n 's/.*"interface-name":"\([^"]*\)".*/\1/p')"
-          if [ -n "$live_if" ] && ! is_valid_uplink_name "$live_if"; then
-            raw_http PATCH /configs '{"interface-name":""}' >/dev/null
-            echo "level=warning msg=\"[netwatch] cleared invalid outbound interface ($live_if)\"" >> "$LOGF"
+          if [ -n "$live_if" ]; then
+            if printf '%s' "$live_cfg" | grep -q "\"routing-mark\":$SELF_MARK_DEC" && has_self_bypass "$r4" "$r6"; then
+              raw_http PATCH /configs '{"interface-name":""}' >/dev/null
+              echo "level=info msg=\"[netwatch] cleared stale interface binding ($live_if) while offline (pref 8920 active)\"" >> "$LOGF"
+            elif ! is_valid_uplink_name "$live_if"; then
+              raw_http PATCH /configs '{"interface-name":""}' >/dev/null
+              echo "level=warning msg=\"[netwatch] cleared invalid outbound interface ($live_if)\"" >> "$LOGF"
+            fi
           fi
         fi
       fi
@@ -747,7 +953,8 @@ netwatch_loop() {
     offline_ticks=0
     if [ "$cur_if" != "$prev_if" ] || [ "$cur_ip" != "$prev_ip" ] || [ "$link_dropped" -eq 1 ]; then
       # Brief settle window so Android finishes assigning IP and the foreground app
-      # (if awake) gets first crack at rebinding + group probing.
+      # (if awake) gets first crack at flushing connections + group probing.
+      # Under mark-based routing, new outbound dials already follow pref 31000/22000 in 0ms.
       sleep 1
       r4="$(ip rule show 2>/dev/null)"
       r6="$(ip -6 rule show 2>/dev/null)"
@@ -760,14 +967,26 @@ netwatch_loop() {
       link_dropped=0
       prev_if="$cur_if"
       prev_ip="$cur_ip"
+      last_handoff_ts=$(date +%s 2>/dev/null)
+      case "$last_handoff_ts" in ''|*[!0-9]*) last_handoff_ts=0 ;; esac
+      fail_err_prev=0
+      fail_log_pos=$(wc -c < "$LOGF" 2>/dev/null | tr -d ' ')
+      case "$fail_log_pos" in ''|*[!0-9]*) fail_log_pos=0 ;; esac
+      has_self_bypass "$r4" "$r6" || { sync_self_bypass; r4="$(ip rule show 2>/dev/null)"; r6="$(ip -6 rule show 2>/dev/null)"; }
       prev_probe="${cur_if}|$(standby_probe_marks_from_rules "$cur_if" "$r4" "$r6" | tr '\n' ',')"
       sync_netprobe "$cur_if" "$r4" "$r6"
       cur_tok="${cur_if}|${cur_ip}"
       handled_tok="$(cat "$LAST_UPLINK_FILE" 2>/dev/null)"
       live_cfg="$(raw_http GET /configs "")"
       live_if="$(printf '%s' "$live_cfg" | sed -n 's/.*"interface-name":"\([^"]*\)".*/\1/p')"
+      use_mark=0
+      expected_if="$cur_if"
+      if mark_routing_ready "$live_cfg" "$r4" "$r6"; then
+        use_mark=1
+        expected_if=""
+      fi
       # Skip duplicate close only if the App already handled this exact uplink (and recently after a drop).
-      if [ "$handled_tok" = "$cur_tok" ] && [ "$live_if" = "$cur_if" ]; then
+      if [ "$handled_tok" = "$cur_tok" ] && [ "$live_if" = "$expected_if" ]; then
         if [ "$was_dropped" -eq 0 ]; then
           continue
         fi
@@ -782,15 +1001,93 @@ netwatch_loop() {
             ;;
         esac
       fi
-      rebind_uplink "$cur_if" "$cur_ip" "$live_cfg" "handoff"
+      rebind_uplink "$cur_if" "$cur_ip" "$live_cfg" "handoff" "$use_mark"
+      last_handoff_ts=$(date +%s 2>/dev/null)
+      case "$last_handoff_ts" in ''|*[!0-9]*) last_handoff_ts=0 ;; esac
+      fail_err_prev=0
+      fail_log_pos=$(wc -c < "$LOGF" 2>/dev/null | tr -d ' ')
+      case "$fail_log_pos" in ''|*[!0-9]*) fail_log_pos=0 ;; esac
     elif [ $((tick % 5)) -eq 0 ]; then
-      # Periodic self-heal: if Mihomo's live interface-name is missing, invalid, or stuck on
-      # a stale interface while a healthy uplink is active, rebind silently without notifying.
+      # Periodic self-heal: keep pref 8920 intact, prefer mark-based routing (empty interface-name)
+      # when supported, or fall back to pinning cur_if on non-standard ROMs.
+      [ -n "$r6" ] || r6="$(ip -6 rule show 2>/dev/null)"
+      if ! has_self_bypass "$r4" "$r6"; then
+        sync_self_bypass
+        r4="$(ip rule show 2>/dev/null)"
+        r6="$(ip -6 rule show 2>/dev/null)"
+      fi
       live_cfg="$(raw_http GET /configs "")"
       if printf '%s' "$live_cfg" | grep -q '"interface-name":'; then
         live_if="$(printf '%s' "$live_cfg" | sed -n 's/.*"interface-name":"\([^"]*\)".*/\1/p')"
-        if [ "$live_if" != "$cur_if" ]; then
-          rebind_uplink "$cur_if" "$cur_ip" "$live_cfg" "self-heal"
+        if mark_routing_ready "$live_cfg" "$r4" "$r6"; then
+          if [ -n "$live_if" ]; then
+            rebind_uplink "$cur_if" "$cur_ip" "$live_cfg" "self-heal" 1
+          fi
+        elif [ "$live_if" != "$cur_if" ]; then
+          rebind_uplink "$cur_if" "$cur_ip" "$live_cfg" "self-heal" 0
+        fi
+      fi
+      # Passive smart node failover monitor (zero extra probes when healthy):
+      # every 10s scan only newly appended log bytes for real proxy dial failures.
+      if [ $((tick % 10)) -eq 0 ] && [ ! -f "$DIR/no_auto_failover" ]; then
+        now_ts=$(date +%s 2>/dev/null)
+        case "$now_ts" in ''|*[!0-9]*) now_ts=0 ;; esac
+        cur_sz=$(wc -c < "$LOGF" 2>/dev/null | tr -d ' ')
+        case "$cur_sz" in ''|*[!0-9]*) cur_sz=0 ;; esac
+        if [ "$cur_sz" -lt "$fail_log_pos" ]; then
+          fail_log_pos=0
+          fail_err_prev=0
+        fi
+        cur_errs=0
+        if [ "$cur_sz" -gt "$fail_log_pos" ]; then
+          cur_errs=$(tail -c +$((fail_log_pos + 1)) "$LOGF" 2>/dev/null |
+            grep -E 'level=(warning|error) msg="\[(TCP|UDP)\] dial ' |
+            grep -v 'dial DIRECT ' |
+            grep -v 'context canceled' |
+            grep -c 'error:')
+          case "$cur_errs" in ''|*[!0-9]*) cur_errs=0 ;; esac
+          fail_log_pos="$cur_sz"
+        fi
+        win_errs=$((fail_err_prev + cur_errs))
+        fail_err_prev="$cur_errs"
+        trigger_failover=0
+        if [ "$win_errs" -ge 3 ] && [ $((now_ts - last_handoff_ts)) -ge 15 ] && [ $((now_ts - last_failover_ts)) -ge 90 ]; then
+          trigger_failover=1
+        elif [ $((tick % 180)) -eq 0 ] && [ $((now_ts - last_handoff_ts)) -ge 20 ] && [ $((now_ts - last_failover_ts)) -ge 180 ] &&
+          grep -qE '^log-level:[[:space:]]*(error|silent)' "$CFG" 2>/dev/null; then
+          trigger_failover=1
+        fi
+        if [ "$trigger_failover" -eq 1 ] && [ ! -f "$DIR/run/paused" ]; then
+          last_failover_ts="$now_ts"
+          fail_err_prev=0
+          if pm path com.mihomo.tproxy >/dev/null 2>&1; then
+            echo "level=info msg=\"[netwatch] detected proxy dial failures (count=$win_errs); invoking smart node failover\"" >> "$LOGF"
+            am broadcast --user 0 -n com.mihomo.tproxy/.HandoffNotifyReceiver -f 0x01000000 --es action failover >/dev/null 2>&1 &
+          else
+            echo "level=info msg=\"[netwatch] detected proxy dial failures (count=$win_errs); running standalone failover\"" >> "$LOGF"
+            standalone_failover &
+          fi
+        fi
+      fi
+      # Standalone module scheduled subscription auto-update (only when App is not installed).
+      if [ $((tick % 1800)) -eq 0 ] && [ -s "$DIR/subs.list" ] && ! pm path com.mihomo.tproxy >/dev/null 2>&1; then
+        sh_hrs="$(sub_update_hours)"
+        if [ "$sh_hrs" -gt 0 ]; then
+          now_ts=$(date +%s 2>/dev/null)
+          last_sub_ts=0
+          if [ -f "$DIR/run/last_sub_update" ]; then
+            last_sub_ts=$(stat -c %Y "$DIR/run/last_sub_update" 2>/dev/null)
+          elif [ -f "$DIR/data/sub0.yaml" ]; then
+            last_sub_ts=$(stat -c %Y "$DIR/data/sub0.yaml" 2>/dev/null)
+          fi
+          case "$now_ts:$last_sub_ts" in
+            *[!0-9:]*) ;;
+            *)
+              if [ -n "$now_ts" ] && [ $((now_ts - last_sub_ts)) -ge $((sh_hrs * 3600)) ]; then
+                update_subs_standalone &
+              fi
+              ;;
+          esac
         fi
       fi
     fi
@@ -818,16 +1115,32 @@ start_netwatch() {
   echo $! > "$WATCH_PIDF"
 }
 
-# mihomo's auto-detect-interface can return an empty name under a root TUN on
-# Android 14+ ("Auto detect interface ... get empty name"), after which every dial
-# fails with "no such device" and DNS stops resolving. Pin the live default uplink
-# explicitly on start; the app and netwatch keep it updated afterwards.
+# Configure Mihomo's live outbound routing mode after startup / upgrade:
+# - Preferred (Android 8-17 with routing-mark 16777216 + kernel pref 8920 + Netd default route):
+#   leave interface-name empty so every outbound socket follows Android's live default network
+#   in 0ms with zero stale SO_BINDTODEVICE ENETUNREACH storms during Wi-Fi/5G/PDN handoffs.
+# - Fallback (custom/legacy configs without routing-mark or exotic kernels without goto 9010):
+#   explicitly pin the live physical uplink interface-name.
 pin_uplink() {
-  up_if=$(default_uplink_iface)
-  up_ip=$(iface_addr_token "$up_if")
+  r4="$(ip rule show 2>/dev/null)"
+  r6="$(ip -6 rule show 2>/dev/null)"
+  up_if="$(default_uplink_from_rules "$r4" "$r6")"
+  up_ip="$(iface_addr_token "$up_if")"
+  live_cfg="$(raw_http GET /configs "")"
+  live_if="$(printf '%s' "$live_cfg" | sed -n 's/.*"interface-name":"\([^"]*\)".*/\1/p')"
+  if mark_routing_ready "$live_cfg" "$r4" "$r6"; then
+    if [ -n "$live_if" ]; then
+      raw_http PATCH /configs '{"interface-name":""}' >/dev/null
+      raw_http DELETE /connections "" >/dev/null
+      raw_http POST /cache/dns/flush "" >/dev/null
+    fi
+    if is_valid_uplink_name "$up_if" && [ -n "$up_ip" ]; then
+      printf '%s' "${up_if}|${up_ip}" > "$LAST_UPLINK_FILE" 2>/dev/null
+    fi
+    echo "level=info msg=\"[netwatch] mark-based routing active (pref 8920 -> kernel default; current=${up_if:-none} ${up_ip:-})\"" >> "$LOGF"
+    return 0
+  fi
   if is_valid_uplink_name "$up_if" && [ -n "$up_ip" ]; then
-    live_cfg="$(raw_http GET /configs "")"
-    live_if="$(printf '%s' "$live_cfg" | sed -n 's/.*"interface-name":"\([^"]*\)".*/\1/p')"
     if [ "$live_if" != "$up_if" ]; then
       raw_http PATCH /configs "{\"interface-name\":\"$up_if\"}" >/dev/null
       raw_http DELETE /connections "" >/dev/null
@@ -837,6 +1150,16 @@ pin_uplink() {
     echo "level=info msg=\"[netwatch] pinned initial outbound interface => $up_if ($up_ip)\"" >> "$LOGF"
   fi
   return 0
+}
+
+wait_tun_rules() {
+  wt=0
+  while [ $wt -lt 10 ]; do
+    ip rule show 2>/dev/null | grep -q '^9010:' && return 0
+    sleep 0.1
+    wt=$((wt+1))
+  done
+  return 1
 }
 
 start() {
@@ -869,6 +1192,7 @@ start() {
   i=0
   while [ $i -lt 80 ]; do
     if grep -q "RESTful API listening" $LOGF 2>/dev/null || { [ $((i % 4)) -eq 3 ] && raw_http GET /version "" | grep -q '"version"'; }; then
+      wait_tun_rules
       sync_self_bypass
       block_tun_ipv6
       pin_uplink
@@ -888,6 +1212,7 @@ start() {
     sleep 0.1
     i=$((i+1))
   done
+  wait_tun_rules
   sync_self_bypass
   block_tun_ipv6
   pin_uplink
@@ -924,10 +1249,14 @@ case "$1" in
   cleanup) stop_netwatch; cleanup_tether; cleanup_ipv6; cleanup_rules; echo cleaned ;;
   sync_ipv6) sync_ipv6; echo synced ;;
   sync_tether) sync_tether; echo synced ;;
+  sync_self_bypass) sync_self_bypass; echo synced ;;
+  update_subs) update_subs_standalone && echo updated || echo unchanged_or_failed ;;
+  failover) standalone_failover; echo done ;;
   restart_netwatch)
     if is_running; then
       sync_self_bypass
       sync_ipv6
+      pin_uplink
       sync_tether
       sync_netprobe "$(default_uplink_iface)" "" ""
       start_netwatch
@@ -937,5 +1266,5 @@ case "$1" in
     fi
     ;;
   netwatch) netwatch_loop ;;
-  *) echo "usage: $0 start|stop|restart|status|cleanup|sync_ipv6|sync_tether|restart_netwatch" ;;
+  *) echo "usage: $0 start|stop|restart|status|cleanup|sync_ipv6|sync_tether|sync_self_bypass|update_subs|failover|restart_netwatch" ;;
 esac

@@ -160,6 +160,11 @@ class SettingsRepository(
 
     fun newId(): String = UUID.randomUUID().toString().substring(0, 8)
 
+    /** Ensures all prior asynchronous DataStore writes have completed before a JobService exits. */
+    suspend fun flushWrites() {
+        runCatching { dataStore.edit { } }
+    }
+
     companion object {
         private val KEY_SETTINGS = stringPreferencesKey("settings")
         private val KEY_PROFILES = stringPreferencesKey("profiles")
@@ -190,6 +195,8 @@ class SettingsRepository(
                 } ?: emptySet(),
                 adBlock = j.optBoolean("adBlock", false),
                 adUpdateHours = j.optInt("adUpdateHours", 24),
+                subUpdateHours = j.optInt("subUpdateHours", 24).let { if (it <= 0) 0 else it.coerceIn(1, 168) },
+                autoFailover = j.optBoolean("autoFailover", true),
                 mergeFilter = j.optString("mergeFilter", ""),
                 skipTlsVerify = j.optBoolean("skipTlsVerify", false),
                 notifyNetworkSwitch = j.optBoolean("notifyNetworkSwitch", true),
@@ -238,6 +245,8 @@ class SettingsRepository(
             j.put("perAppPackages", JSONArray(v.perAppPackages.toList()))
             j.put("adBlock", v.adBlock)
             j.put("adUpdateHours", v.adUpdateHours)
+            j.put("subUpdateHours", v.subUpdateHours)
+            j.put("autoFailover", v.autoFailover)
             j.put("mergeFilter", v.mergeFilter)
             j.put("skipTlsVerify", v.skipTlsVerify)
             j.put("notifyNetworkSwitch", v.notifyNetworkSwitch)

@@ -315,6 +315,18 @@ object ConfigComposer {
         "DOMAIN,dl.google.com,$target"
     )
 
+    private fun privateDirectRules(): List<String> = listOf(
+        "DOMAIN-SUFFIX,lan,DIRECT",
+        "DOMAIN-SUFFIX,local,DIRECT",
+        "IP-CIDR,127.0.0.0/8,DIRECT,no-resolve",
+        "IP-CIDR,10.0.0.0/8,DIRECT,no-resolve",
+        "IP-CIDR,172.16.0.0/12,DIRECT,no-resolve",
+        "IP-CIDR,192.168.0.0/16,DIRECT,no-resolve",
+        "IP-CIDR,100.64.0.0/10,DIRECT,no-resolve",
+        "IP-CIDR,169.254.0.0/16,DIRECT,no-resolve",
+        "IP-CIDR,224.0.0.0/4,DIRECT,no-resolve"
+    )
+
     private fun rulesFor(
         s: ProxySettings,
         target: String,
@@ -330,15 +342,7 @@ object ConfigComposer {
         // the system": IMS/VoLTE uses an IPv6-only PDN and must stay untouched.
         if (!s.ipv6) rules += "IP-CIDR6,::/0,REJECT"
         if (includeDirect) {
-            rules += "DOMAIN-SUFFIX,lan,DIRECT"
-            rules += "DOMAIN-SUFFIX,local,DIRECT"
-            rules += "IP-CIDR,127.0.0.0/8,DIRECT,no-resolve"
-            rules += "IP-CIDR,10.0.0.0/8,DIRECT,no-resolve"
-            rules += "IP-CIDR,172.16.0.0/12,DIRECT,no-resolve"
-            rules += "IP-CIDR,192.168.0.0/16,DIRECT,no-resolve"
-            rules += "IP-CIDR,100.64.0.0/10,DIRECT,no-resolve"
-            rules += "IP-CIDR,169.254.0.0/16,DIRECT,no-resolve"
-            rules += "IP-CIDR,224.0.0.0/4,DIRECT,no-resolve"
+            rules += privateDirectRules()
         }
         when (s.rulePreset) {
             "global" -> {
@@ -648,7 +652,7 @@ object ConfigComposer {
                 smart += "GEOSITE,cn,DIRECT"
             }
         }
-        val extraRules = customRules(s.customRulesTop, target, knownGroups) + playCdn + adProviderRules(s) + adRules(s) + ipv6Reject + smart
+        val extraRules = customRules(s.customRulesTop, target, knownGroups) + playCdn + adProviderRules(s) + adRules(s) + ipv6Reject + privateDirectRules() + smart
         if (extraRules.isNotEmpty()) stripped = Yaml.insertRules(stripped, extraRules)
         val bottom = customRules(s.customRulesBottom, target, knownGroups)
         if (bottom.isNotEmpty()) stripped = Yaml.appendRules(stripped, bottom)

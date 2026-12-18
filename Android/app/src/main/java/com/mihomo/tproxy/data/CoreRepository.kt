@@ -4,13 +4,16 @@ import android.app.Application
 import com.mihomo.tproxy.BuildConfig
 import com.mihomo.tproxy.HandoffNotifier
 import com.mihomo.tproxy.HandoffOverlay
+import com.mihomo.tproxy.SubAutoUpdateScheduler
 import com.mihomo.tproxy.core.BackgroundKeepAlive
 import com.mihomo.tproxy.core.ConfigComposer
 import com.mihomo.tproxy.core.CoreManager
 import com.mihomo.tproxy.core.CoreUpdater
+import com.mihomo.tproxy.core.FailoverOutcome
 import com.mihomo.tproxy.core.MihomoApi
 import com.mihomo.tproxy.core.NetworkMonitor
 import com.mihomo.tproxy.core.NetworkRecovery
+import com.mihomo.tproxy.core.NodeFailover
 import com.mihomo.tproxy.core.WifiPolicy
 import com.mihomo.tproxy.core.RootShell
 import com.mihomo.tproxy.model.ConnectionsUiState
@@ -169,6 +172,37 @@ class CoreRepository(
     @Volatile
     private var lastAppUpdateCheck: Pair<Long, String>? = null
 
+    /** Cached result of kernel mark-routing readiness check to avoid per-poll su overhead. */
+    @Volatile
+    private var markRoutingCache: Pair<Long, Boolean> = 0L to false
+
+    private val failoverRunning = java.util.concurrent.atomic.AtomicBoolean(false)
+    private val autoUpdatingSubs = java.util.concurrent.atomic.AtomicBoolean(false)
+    @Volatile
+    private var lastFailoverMs = 0L
+    @Volatile
+    private var lastAutoSubUpdateMs = 0L
+    @Volatile
+    private var lastEmergencySubUpdateMs = 0L
+    @Volatile
+    private var lastEmergencyEnqueueMs = 0L
+
+    private fun isMarkRoutingReadyCached(liveConfig: JSONObject?, force: Boolean = false): Boolean {
+        if (liveConfig != null && liveConfig.optInt("routing-mark", 0) != NetworkRecovery.SELF_ROUTING_MARK) {
+            return false
+        }
+        val now = System.currentTimeMillis()
+        val (ts, ok) = markRoutingCache
+        if (!force && ts > 0L && now - ts < 30_000L) return ok
+        val fresh = core.isMarkRoutingReady(liveConfig)
+        markRoutingCache = now to fresh
+        return fresh
+    }
+
+    private fun invalidateMarkRoutingCache() {
+        markRoutingCache = 0L to false
+    }
+
     private var trafficJob: Job? = null
     private var logJob: Job? = null
     private var logFlushJob: Job? = null
@@ -211,6 +245,7 @@ class CoreRepository(
                     refreshStatus(light = true)
                     startPolling()
                     if (_coreState.value.coreRunning) startStreams()
+                    maybeAutoUpdateStaleSubscriptions()
                 }
             }
         } else {
@@ -249,11 +284,15 @@ class CoreRepository(
         if (!ensureInstalled()) return
         val bootSettings = settingsRepo.settings.value
         core.syncNotifyFlag(bootSettings.notifyNetworkSwitch || bootSettings.overlayNetworkSwitch)
+        core.syncAutoFailoverFlag(bootSettings.autoFailover)
+        core.syncSubUpdateHours(bootSettings.subUpdateHours)
         core.syncTetherMode(bootSettings.tetherMode, applyNow = core.status())
+        SubAutoUpdateScheduler.sync(app, bootSettings.subUpdateHours)
         refreshStatus()
         if (isForeground) {
             startStreams()
             startPolling()
+            scope.launch { maybeAutoUpdateStaleSubscriptions() }
         }
     }
 
@@ -379,9 +418,11 @@ class CoreRepository(
         } else {
             ""
         }
+        invalidateMarkRoutingCache()
+        val markRouting = isMarkRoutingReadyCached(api.configs(), force = true)
         // Only allow targeted QUIC soft-reload when no config write is currently in progress.
         val lockedForReload = engineMutex.tryLock()
-        val reloadPath = if (lockedForReload) core.prepareReloadConfig(interfaceName) else ""
+        val reloadPath = if (lockedForReload) core.prepareReloadConfig(interfaceName, markRouting) else ""
         val res = try {
             NetworkRecovery.recover(
                 api = api,
@@ -390,7 +431,8 @@ class CoreRepository(
                 softReloadPath = reloadPath,
                 forceSameInterface = effectiveSnapshot.afterDrop,
                 lastHandledToken = lastHandled.ifBlank { null },
-                uplinkToken = uplinkToken
+                uplinkToken = uplinkToken,
+                markRouting = markRouting
             )
         } finally {
             if (lockedForReload) {
@@ -398,20 +440,27 @@ class CoreRepository(
                 engineMutex.unlock()
             }
         }
+        if (!res.alreadyHandled && markRouting) {
+            core.syncSelfBypass()
+        }
         if (!res.alreadyHandled && uplinkToken.isNotBlank()) {
             core.writeLastUplink(uplinkToken)
         }
         applyNetworkPolicy(effectiveSnapshot)
         refreshProxies()
         refreshConnections()
-        // If root-side ctl.sh netwatch already rebound & notified while frozen, avoid duplicates.
+        // If root-side ctl.sh netwatch already recovered & notified while frozen, avoid duplicates.
         if (res.alreadyHandled) return
         // A failed rebind means every outbound dial still points at the dead interface:
         // the proxy looks "running" while nothing can connect. Retry, then fall back to
         // the system route, and only then stop the proxy so the phone keeps working.
         var rebound = res.reboundInterface
         if (!rebound && NetworkRecovery.isPhysicalUplink(interfaceName)) {
-            rebound = recoverUplink(interfaceName)
+            rebound = if (markRouting) {
+                api.setInterfaceName("")
+            } else {
+                recoverUplink(interfaceName)
+            }
             if (!rebound) {
                 stopProxyForSafety()
                 return
@@ -419,9 +468,14 @@ class CoreRepository(
         }
         val msg = when {
             res.probedGroups > 0 -> formatNetworkSwitchBanner(transportLabel, res.elapsedMs) + " · 已恢复"
-            !rebound && NetworkRecovery.isPhysicalUplink(interfaceName) -> "已切换至$transportLabel · 出口重绑失败"
+            !rebound && NetworkRecovery.isPhysicalUplink(interfaceName) -> "已切换至$transportLabel · 出口恢复失败"
+            markRouting -> "已切换至$transportLabel · 已秒速重连"
             else -> "已切换至$transportLabel · 出口已重绑"
         }
+        deliverTransientAlert(msg)
+    }
+
+    private fun deliverTransientAlert(msg: String) {
         if (isForeground) {
             _coreState.update { it.copy(lastNetworkEvent = msg) }
             networkBannerJob?.cancel()
@@ -439,6 +493,136 @@ class CoreRepository(
                     HandoffNotifier.show(app, msg)
                 }
             }
+        }
+    }
+
+    /** Updates scheduled subscription auto-update interval (0=off, 1..168h) without reloading Mihomo. */
+    fun setSubUpdateHours(hours: Int) {
+        scope.launch {
+            val safe = if (hours <= 0) 0 else hours.coerceIn(1, 168)
+            val next = settingsRepo.settings.value.copy(subUpdateHours = safe)
+            settingsRepo.updateSettings(next)
+            core.syncSubUpdateHours(safe)
+            SubAutoUpdateScheduler.sync(app, safe)
+        }
+    }
+
+    /** Toggles smart node failover (plus all-nodes-dead sub recovery) without reloading Mihomo. */
+    fun setAutoFailover(enabled: Boolean) {
+        scope.launch {
+            val next = settingsRepo.settings.value.copy(autoFailover = enabled)
+            settingsRepo.updateSettings(next)
+            core.syncAutoFailoverFlag(enabled)
+        }
+    }
+
+    private suspend fun maybeAutoUpdateStaleSubscriptions() {
+        val hours = settingsRepo.settings.value.subUpdateHours
+        if (!SubAutoUpdateScheduler.isAnySubscriptionStale(settingsRepo.profiles.value, hours)) return
+        autoUpdateSubscriptions(reason = "foreground", switchToBestAfter = false)
+    }
+
+    /**
+     * Silently refreshes all URL subscriptions (and refreshes merge profile if present).
+     * Skips Mihomo hot reload completely when the rendered YAML did not change so active
+     * connections are not disturbed. Rolls back profiles if validation or hot reload fails.
+     */
+    suspend fun autoUpdateSubscriptions(
+        reason: String = "schedule",
+        switchToBestAfter: Boolean = false
+    ): Boolean {
+        val now = System.currentTimeMillis()
+        val isEmergency = reason == "all_nodes_dead"
+        val minGapMs = if (isEmergency) 30 * 60_000L else 5 * 60_000L
+        val lastMs = if (isEmergency) lastEmergencySubUpdateMs else lastAutoSubUpdateMs
+        if (lastMs > 0L && now - lastMs < minGapMs) return false
+        val hasUrlSubs = settingsRepo.profiles.value.any { it.kind == "url" && it.url.isNotBlank() }
+        if (!hasUrlSubs) return false
+        if (!autoUpdatingSubs.compareAndSet(false, true)) return false
+        try {
+            val previousProfiles = settingsRepo.profiles.value
+            val summary = profileRepo.updateAllDetailed()
+            val finishedAt = System.currentTimeMillis()
+            lastAutoSubUpdateMs = finishedAt
+            if (isEmergency) lastEmergencySubUpdateMs = finishedAt
+            if (summary.successCount <= 0) return false
+
+            val running = api.version() != null || core.status()
+            if (running && settingsRepo.activeId.value.isNotBlank()) {
+                val candidateYaml = profileRepo.composeActive(::resolveUids)
+                val currentYaml = core.readConfig()
+                val yamlChanged = candidateYaml.trim() != currentYaml.trim()
+                if (yamlChanged) {
+                    val saved = applySettingsSuspend(settingsRepo.settings.value)
+                    if (!saved) {
+                        settingsRepo.replaceProfiles(previousProfiles)
+                        return false
+                    }
+                }
+                if (switchToBestAfter) {
+                    delay(500)
+                    val picked = NodeFailover.pickFastestAfterSubUpdate(api)
+                    refreshProxies()
+                    if (picked != null) {
+                        deliverTransientAlert("全部节点失效 · 已更新订阅并切换至 ${picked.first} (${picked.second}ms)")
+                    } else {
+                        deliverTransientAlert("已自动更新订阅（${summary.successCount} 份）")
+                    }
+                }
+            }
+            return true
+        } finally {
+            autoUpdatingSubs.set(false)
+        }
+    }
+
+    /**
+     * Synchronous entry point invoked by [com.mihomo.tproxy.HandoffNotifyReceiver] when
+     * `ctl.sh netwatch` detects repeated proxy dial failures. All probes are tightly bounded so
+     * BroadcastReceiver never approaches ANR; emergency subscription updates are handed off to
+     * [SubAutoUpdateScheduler.enqueueImmediate].
+     */
+    fun handleNodeFailoverBlocking() {
+        val s = settingsRepo.settings.value
+        if (!s.autoFailover) return
+        val now = System.currentTimeMillis()
+        if (now - lastFailoverMs < 60_000L) return
+        if (!failoverRunning.compareAndSet(false, true)) return
+        try {
+            if (api.version() == null) return
+            val hasUrlSubs = settingsRepo.profiles.value.any { it.kind == "url" && it.url.isNotBlank() }
+            val canEmergencySub = hasUrlSubs &&
+                (now - lastEmergencySubUpdateMs >= 30 * 60_000L) &&
+                (now - lastEmergencyEnqueueMs >= 2 * 60_000L)
+            val outcome = NodeFailover.evaluateAndRecover(
+                api = api,
+                allowSubRefreshCheck = canEmergencySub
+            )
+            when (outcome) {
+                is FailoverOutcome.Switched -> {
+                    lastFailoverMs = System.currentTimeMillis()
+                    scope.launch { refreshProxies(); refreshConnections() }
+                    deliverTransientAlert("节点异常 · 已自动切换至 ${outcome.toNode} (${outcome.delayMs}ms)")
+                }
+                is FailoverOutcome.GroupReprobed -> {
+                    lastFailoverMs = System.currentTimeMillis()
+                    scope.launch { refreshProxies(); refreshConnections() }
+                    deliverTransientAlert("节点异常 · 已重新优选 ${outcome.toLeaf}")
+                }
+                is FailoverOutcome.AllNodesDeadNeedsSubRefresh -> {
+                    lastFailoverMs = System.currentTimeMillis()
+                    lastEmergencyEnqueueMs = System.currentTimeMillis()
+                    SubAutoUpdateScheduler.enqueueImmediate(
+                        app,
+                        reason = "all_nodes_dead",
+                        switchToBest = true
+                    )
+                    deliverTransientAlert("全部节点失效 · 正在后台自动更新订阅…")
+                }
+                is FailoverOutcome.NoOp -> Unit
+            }
+        } finally {
+            failoverRunning.set(false)
         }
     }
 
@@ -534,16 +718,24 @@ class CoreRepository(
     }
 
     /**
-     * Pins mihomo's outbound interface to Android's current default network.
-     *
-     * On Android 14+/HyperOS a root TUN can make mihomo's `auto-detect-interface` come back
-     * empty ("Auto detect interface ... get empty name"), after which every dial fails with
-     * "no such device" and DNS stops resolving - the proxy then looks alive while nothing
-     * works. Android always knows the live uplink; pin it through the controller instead.
+     * Keeps Mihomo's outbound routing mode healthy:
+     * - Preferred (mark-based routing: `routing-mark: 16777216` + kernel `pref 8920` -> Android
+     *   Netd `pref 31000/22000`): ensures `interface-name` stays empty so outbound sockets follow
+     *   default-route transitions in 0ms without stale SO_BINDTODEVICE ENETUNREACH errors.
+     * - Fallback (custom configs without routing-mark or non-standard kernels): pins Android's
+     *   current physical default uplink explicitly through the controller.
      */
     private fun ensureUplinkBound(liveConfig: org.json.JSONObject?) {
         val liveIface = liveConfig?.optString("interface-name").orEmpty()
         val uplink = NetworkRecovery.currentUplinkInterface(app)
+        val markRouting = isMarkRoutingReadyCached(liveConfig)
+        if (markRouting) {
+            if (liveIface.isNotBlank() && api.setInterfaceName("")) {
+                api.closeAllConnections()
+                api.flushDnsCache()
+            }
+            return
+        }
         if (!NetworkRecovery.isPhysicalUplink(uplink)) {
             if (liveIface.isNotBlank() && !NetworkRecovery.isPhysicalUplink(liveIface)) {
                 api.setInterfaceName("")
@@ -562,8 +754,15 @@ class CoreRepository(
         }
     }
 
-    /** Same, but without relying on a controller config snapshot (used right after start/reload). */
-    private fun bindPhysicalUplink(): Boolean {
+    /** Aligns outbound routing mode immediately after start or live config reload. */
+    private fun alignOutboundRouting(): Boolean {
+        invalidateMarkRoutingCache()
+        core.syncSelfBypass()
+        val liveCfg = api.configs()
+        if (isMarkRoutingReadyCached(liveCfg, force = true)) {
+            val liveIface = liveCfg?.optString("interface-name").orEmpty()
+            return liveIface.isBlank() || api.setInterfaceName("")
+        }
         val uplink = NetworkRecovery.currentUplinkInterface(app)
         if (!NetworkRecovery.isPhysicalUplink(uplink)) return false
         return api.setInterfaceName(uplink)
@@ -667,8 +866,8 @@ class CoreRepository(
             }
             settingsRepo.setPaused(false)
             core.clearPauseFlag()
-            // Bind the live uplink before anything dials; see ensureUplinkBound().
-            bindPhysicalUplink()
+            // Align outbound routing (zero-lag mark-based default route or fallback pinning).
+            alignOutboundRouting()
             networkMonitor.currentSnapshot()?.let { snap ->
                 if (NetworkRecovery.isPhysicalUplink(snap.interfaceName) && snap.ipv4.isNotBlank()) {
                     core.writeLastUplink("${snap.interfaceName}|${snap.ipv4}")
@@ -884,7 +1083,8 @@ class CoreRepository(
             return@withLock true
         }
         val uplink = NetworkRecovery.currentUplinkInterface(app)
-        val reloadPath = core.prepareReloadConfig(uplink)
+        val markRouting = isMarkRoutingReadyCached(api.configs(), force = true)
+        val reloadPath = core.prepareReloadConfig(uplink, markRouting)
         val reloaded = try {
             api.reloadConfig(reloadPath)
         } finally {
@@ -892,7 +1092,7 @@ class CoreRepository(
         }
         if (reloaded) {
             settingsRepo.updateSettings(s)
-            bindPhysicalUplink()
+            alignOutboundRouting()
             core.syncIpv6()
             core.syncTetherMode(s.tetherMode, applyNow = true)
             val dnsOrFakeIpChanged = prevSettings.dnsPreset != s.dnsPreset ||
@@ -919,10 +1119,10 @@ class CoreRepository(
         // Keep the running and persisted configuration aligned. The new settings
         // are committed only after a successful hot reload, never merely queued.
         val recovered = previousConfigRestore(previous) && run {
-            val rollbackPath = core.prepareReloadConfig(uplink)
+            val rollbackPath = core.prepareReloadConfig(uplink, markRouting)
             try { api.reloadConfig(rollbackPath) } finally { core.cleanupReloadConfig() }
         }
-        if (recovered) bindPhysicalUplink()
+        if (recovered) alignOutboundRouting()
         emitMessage(
             if (recovered) "热重载失败，修改未保存；已恢复上一份可用配置"
             else "热重载失败，修改未保存；请重启内核后再试"
@@ -955,7 +1155,8 @@ class CoreRepository(
                         return@withLock
                     }
                     val uplink = NetworkRecovery.currentUplinkInterface(app)
-                    val reloadPath = core.prepareReloadConfig(uplink)
+                    val markRouting = isMarkRoutingReadyCached(api.configs(), force = true)
+                    val reloadPath = core.prepareReloadConfig(uplink, markRouting)
                     val reloaded = try {
                         api.reloadConfig(reloadPath)
                     } finally {
@@ -973,9 +1174,9 @@ class CoreRepository(
                     }
                     settingsRepo.setPaused(false)
                     core.clearPauseFlag()
-                    // Reload path can clear interface-name; re-pin and sync IPv6/tether rules.
+                    // Re-verify mark bypass (or fallback pin) and sync IPv6/tether rules after reload.
                     if (reloaded) {
-                        bindPhysicalUplink()
+                        alignOutboundRouting()
                         core.syncIpv6()
                         core.syncTetherMode(settingsRepo.settings.value.tetherMode, applyNow = true)
                         api.closeAllConnections()
@@ -1140,18 +1341,22 @@ class CoreRepository(
             val uplink = NetworkRecovery.currentUplinkInterface(app)
             val liveCfg = api.configs()
             val bound = liveCfg?.optString("interface-name").orEmpty()
+            val routingMark = liveCfg?.optInt("routing-mark", 0) ?: 0
+            val tunStack = liveCfg?.optJSONObject("tun")?.optString("stack").orEmpty()
             val dir = CoreManager.DIR
             val sh = RootShell.exec(
                 "D=" + dir + "; " +
                     "echo core=\$(cat \$D/.version 2>/dev/null); " +
                     "echo running=\$(sh \$D/ctl.sh status 2>/dev/null); " +
                     "echo rules=\$(ip rule show 2>/dev/null | grep -c 'lookup 2022'); " +
+                    "echo selfbypass=\$(ip rule show 2>/dev/null | grep -q '^8920:' && echo active || echo off); " +
                     "echo routes=\$(ip route show table 2022 2>/dev/null | wc -l | tr -d ' '); " +
                     "echo tun=\$(ip -o link show 2>/dev/null | cut -d: -f2 | cut -d@ -f1 | tr -d ' ' | grep -E '^(tun|utun|wg|sing)' | grep -vx 'tunl0' | tr '\\n' ','); " +
                     "echo tmode=\$(cat \$D/tether_mode 2>/dev/null || echo proxy); " +
                     "echo tif=\$({ ip rule show 2>/dev/null; ip -6 rule show 2>/dev/null; } | grep -E '^(1[89][0-9]{3}|2[01][0-9]{3}):' | sed -n 's/.* iif \\([^ ]*\\).*/\\1/p' | grep -Ev '^(lo|mihomo0|tun|utun|dummy|abd_)' | sort -u | tr '\\n' ','); " +
                     "echo ipv6blk=\$(ip6tables -C OUTPUT -o mihomo0 -j REJECT --reject-with icmp6-port-unreachable 2>/dev/null && echo active || echo off); " +
                     "echo abd=\$({ ip link show abd_dns >/dev/null 2>&1 || pgrep -x abd >/dev/null 2>&1; } && echo running || echo none); " +
+                    "echo abdscope=\$(grep -q '^scope all' /data/adb/adblocker/settings 2>/dev/null && echo all || echo scoped); " +
                     "echo logkb=\$(( \$(wc -c < \$D/logs/core.log 2>/dev/null || echo 0) / 1024 )); " +
                     "echo backup=\$(test -s \$D/bin/mihomo.prev.gz && echo yes || echo no); " +
                     "echo ctl=\$(sha256sum \$D/ctl.sh 2>/dev/null | cut -c1-12); " +
@@ -1170,19 +1375,42 @@ class CoreRepository(
             val tetherIfaces = kv["tif"].orEmpty().trimEnd(',')
             val tetherRow = if (tetherIfaces.isBlank()) "$tetherModeLabel · 未开启热点/USB共享"
                 else "$tetherModeLabel · 活动网卡: $tetherIfaces"
+            val markRoutingActive = kv["selfbypass"] == "active" && routingMark == NetworkRecovery.SELF_ROUTING_MARK
+            val outboundRoutingRow = when {
+                markRoutingActive && bound.isBlank() ->
+                    "标记跟随系统默认路由（零延迟 · 当前 ${uplink.ifBlank { "-" }}）"
+                bound.isNotBlank() && uplink.isNotBlank() && bound != uplink ->
+                    "显式绑定网卡 ($bound · 与当前 $uplink 不一致)"
+                bound.isNotBlank() ->
+                    "显式绑定网卡 ($bound)"
+                else -> "未绑定（建议重启内核）"
+            }
+            val effectiveStack = tunStack.ifBlank { settingsRepo.settings.value.tunStack }
+            val tunStackRow = if (effectiveStack.equals("system", ignoreCase = true)) {
+                "$effectiveStack（建议改为 Mixed 以提升 UDP 兼容性）"
+            } else {
+                effectiveStack
+            }
+            val abdRow = when {
+                kv["abd"] != "running" -> "无"
+                kv["abdscope"] == "all" ->
+                    "ADBlocker 运行中（全局过滤中 · 建议改为自选应用或排除微信/抖音/TunClash）"
+                else -> "ADBlocker 运行中（兼容共存）"
+            }
             val rows = buildList {
                 add("应用版本" to BuildConfig.VERSION_NAME)
                 add("内核版本" to kv["core"].orEmpty().ifBlank { core.installedVersion().ifBlank { "-" } })
                 add("内核状态" to if (api.version() != null) "运行中（API 正常）" else kv["running"].orEmpty().ifBlank { "未运行" })
                 add("内置内核" to bundledCoreVersion)
                 add("Android 当前网络" to uplink.ifBlank { "-" })
-                add("内核绑定网卡" to bound.ifBlank { "未绑定（依赖自动探测）" })
+                add("内核出站路由" to outboundRoutingRow)
+                add("TUN 协议栈" to tunStackRow)
                 add("热点 / USB 共享" to tetherRow)
                 add("IPv6 隧道拦截" to if (kv["ipv6blk"] == "active") "已生效（防 IPv6 卡顿，不影响 VoLTE）" else "未启用")
                 add("策略规则数（table 2022）" to kv["rules"].orEmpty())
                 add("路由数（table 2022）" to kv["routes"].orEmpty())
                 add("其它 TUN 设备" to kv["tun"].orEmpty().trimEnd(',').ifBlank { "无" })
-                add("第三方广告拦截" to if (kv["abd"] == "running") "ADBlocker 运行中（兼容共存）" else "无")
+                add("第三方广告拦截" to abdRow)
                 add(
                     "后台电池策略" to if (BackgroundKeepAlive.isIgnoringBatteryOptimizations(app)) {
                         "无限制（推荐）"
@@ -1204,6 +1432,20 @@ class CoreRepository(
                         HandoffNotifier.hasPermission(app) ->
                             "系统轻通知（授予悬浮窗可升级顶部胶囊）"
                         else -> "缺少通知 / 悬浮窗权限"
+                    }
+                )
+                add(
+                    "订阅自动更新" to if (curSettings.subUpdateHours > 0) {
+                        "已开启（每 ${curSettings.subUpdateHours} 小时）"
+                    } else {
+                        "已关闭"
+                    }
+                )
+                add(
+                    "节点异常自切" to if (curSettings.autoFailover) {
+                        "已开启（支持全节点失效联动拉订阅）"
+                    } else {
+                        "已关闭"
                     }
                 )
                 add("内核日志大小" to (kv["logkb"]?.toLongOrNull()?.let { "${it} KB" } ?: "-"))

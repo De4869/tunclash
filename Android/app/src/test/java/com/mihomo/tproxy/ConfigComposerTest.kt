@@ -461,6 +461,18 @@ rules:
         assertFalse(offOut.contains("    - 1052"))
     }
 
+    @Test
+    fun thirdPartySubscriptionAlwaysInjectsPrivateLanDirectRules() {
+        val out = ConfigComposer.compose(clashSub, settings)
+        assertTrue(out.contains("DOMAIN-SUFFIX,lan,DIRECT"))
+        assertTrue(out.contains("DOMAIN-SUFFIX,local,DIRECT"))
+        assertTrue(out.contains("IP-CIDR,192.168.0.0/16,DIRECT,no-resolve"))
+        assertTrue(out.contains("IP-CIDR,10.0.0.0/8,DIRECT,no-resolve"))
+        assertTrue(out.contains("IP-CIDR,172.16.0.0/12,DIRECT,no-resolve"))
+        assertTrue(out.contains("IP-CIDR,100.64.0.0/10,DIRECT,no-resolve"))
+        assertTrue(out.indexOf("IP-CIDR,192.168.0.0/16,DIRECT,no-resolve") < out.indexOf("MATCH,PROXY"))
+    }
+
     private fun dump(name: String, content: String) {
         val dir = File("build/test-configs").apply { mkdirs() }
         File(dir, name).writeText(content)
